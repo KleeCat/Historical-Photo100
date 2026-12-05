@@ -1538,6 +1538,8 @@ class ModernApp(ctk.CTk):
                 half=False,
                 device=self.device,
             )
+            self.upsampler.tile_size = 0
+            self.upsampler.tile = 0
 
             self._after_for_run(
                 None,
@@ -3019,11 +3021,13 @@ class ModernApp(ctk.CTk):
             stage_start = time.perf_counter()
             h_in, w_in = input_img.shape[:2]
             tile = auto_tile_size(h_in, w_in, self.scale_factor)
+            tile_val = 0 if tile is None else max(0, int(tile))
             with self._model_lock:
-                self.upsampler.tile = tile
+                self.upsampler.tile_size = tile_val
+                self.upsampler.tile = tile_val
                 upsampler_ref = self.upsampler
                 model_ref = self.model  # prevent GC during enhance
-            run_meta["tile_size"] = tile
+            run_meta["tile_size"] = tile_val
             sr_base, _ = upsampler_ref.enhance(input_img, outscale=self.scale_factor)
             del model_ref  # release reference after enhance completes
             run_meta["timing"]["upscale"] = round(time.perf_counter() - stage_start, 3)

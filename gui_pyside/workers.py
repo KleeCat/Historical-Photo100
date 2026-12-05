@@ -11,10 +11,13 @@ import cv2
 import numpy as np
 from PySide6.QtCore import QThread, Signal
 
+from . import processing as _processing
+from .metrics import calculate_metrics
 from .models import ModelManager
 from .processing import (
     UserCancelledError, auto_tile_size, blend_images, blend_with_lr,
     apply_unsharp_mask, apply_film_grain, suppress_edge_ringing,
+    apply_scratch_repair, SCRATCH_MASK_THRESHOLD, SCRATCH_INPAINT_RADIUS,
     clamp_value, estimate_image_metrics,
     TEXTURE_ENABLED, TEXTURE_MODEL_ID, IMAGE_EXTS,
 )
@@ -23,6 +26,271 @@ from .utils import (
 )
 
 logger = logging.getLogger(__name__)
+
+_ORIG_APPLY_SCRATCH_REPAIR = apply_scratch_repair
+_ORIG_SCRATCH_MASK_THRESHOLD = SCRATCH_MASK_THRESHOLD
+_ORIG_SCRATCH_INPAINT_RADIUS = SCRATCH_INPAINT_RADIUS
+_ORIG_TEXTURE_ENABLED = TEXTURE_ENABLED
+_ORIG_TEXTURE_MODEL_ID = TEXTURE_MODEL_ID
+
+
+def _is_int_scale(val: Any) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool)
+
+
+def _ensure_esrgan_scale(model_manager: ModelManager, scale: int) -> None:
+    """确保当前已加载的 ESRGAN 模型与目标倍率一致。"""
+    upsampler = getattr(model_manager, "upsampler", None)
+    if upsampler is None:
+        model_manager.load_esrgan(scale)
+        return
+
+    loaded_scale = getattr(upsampler, "scale", None)
+    if not _is_int_scale(loaded_scale):
+        model = getattr(model_manager, "model", None)
+        loaded_scale = getattr(model, "scale", None)
+    if not _is_int_scale(loaded_scale):
+        loaded_scale = getattr(model_manager, "esrgan_scale", None)
+    if not _is_int_scale(loaded_scale):
+        loaded_scale = getattr(model_manager, "scale", None)
+
+    if _is_int_scale(loaded_scale) and loaded_scale != scale:
+        model_manager.load_esrgan(scale)
+
+
+def allocate_batch_output_paths(
+    file_list: List[str], output_dir: str, scale: int
+) -> List[str]:
+    """为批处理输入文件分配互不冲突的输出路径（Windows 大小写不敏感，且不覆盖已有文件）。"""
+    stems_folded = [
+        (os.path.splitext(os.path.basename(p))[0] or "image").casefold()
+        for p in file_list
+    ]
+    stem_counts: Dict[str, int] = {}
+    for folded in stems_folded:
+        stem_counts[folded] = stem_counts.get(folded, 0) + 1
+
+    claimed: set[str] = set()
+    allocated: List[str] = []
+
+    for filepath, folded in zip(file_list, stems_folded):
+        basename = os.path.basename(filepath)
+        stem, ext = os.path.splitext(basename)
+        if not stem:
+            stem = "image"
+        if stem_counts.get(folded, 0) > 1:
+            ext_tag = ext.lstrip(".").lower()
+            base_stem = f"{stem}_{ext_tag}" if ext_tag else stem
+        else:
+            base_stem = stem
+
+        prefix = f"{base_stem}_x{scale}"
+        candidate = os.path.join(output_dir, f"{prefix}.png")
+        suffix_idx = 1
+        while (
+            os.path.abspath(candidate).casefold() in claimed
+            or os.path.exists(candidate)
+        ):
+            candidate = os.path.join(output_dir, f"{prefix}_{suffix_idx}.png")
+            suffix_idx += 1
+
+        claimed.add(os.path.abspath(candidate).casefold())
+        allocated.append(candidate)
+
+    return allocated
+
+
+def _ensure_non_overwriting_path(path: str, claimed: set[str]) -> str:
+    """保存前再次确认目标文件不存在，避免运行期间新增同名文件被覆盖。"""
+    if not os.path.exists(path):
+        claimed.add(os.path.abspath(path).casefold())
+        return path
+    root, ext = os.path.splitext(path)
+    if not ext:
+        ext = ".png"
+    suffix_idx = 1
+    while True:
+        candidate = f"{root}_{suffix_idx}{ext}"
+        norm = os.path.abspath(candidate).casefold()
+        if norm not in claimed and not os.path.exists(candidate):
+            claimed.add(norm)
+            return candidate
+        suffix_idx += 1
+
+
+def _run_restoration_pipeline(
+    model_manager: ModelManager,
+    img_input: np.ndarray,
+    settings: Dict[str, Any],
+    cancel_check: Optional[Callable[[], bool]] = None,
+    on_progress: Optional[Callable[[float, str], None]] = None,
+    on_stage: Optional[Callable[[str], None]] = None,
+    timing: Optional[Dict[str, float]] = None,
+) -> Tuple[np.ndarray, np.ndarray, bool]:
+    """单张与批处理共享的完整修复流水线。
+
+    Returns:
+        (restored_output, preprocessed_input, used_face_enhance)
+    """
+    def _check_cancel() -> None:
+        if cancel_check is not None and cancel_check():
+            raise UserCancelledError("Cancelled")
+
+    scale = int(settings.get("scale", 4))
+    face_enhance = bool(settings.get("face_enhance", False))
+    face_blend = float(np.clip(settings.get("face_blend", 0.65), 0.4, 0.9))
+    natural_blend = float(np.clip(settings.get("natural_blend", 0.0), 0.0, 0.12))
+    texture_boost = float(np.clip(settings.get("texture_boost", 0.08), 0.0, 0.35))
+    film_grain = float(settings.get("film_grain", 0.0))
+    scratch_repair = bool(settings.get("scratch_repair", False))
+
+    _check_cancel()
+    _ensure_esrgan_scale(model_manager, scale)
+
+    working_img = img_input
+
+    # 1. Scratch repair
+    if scratch_repair:
+        _check_cancel()
+        if on_progress is not None:
+            on_progress(0.05, "Repairing scratches...")
+        if on_stage is not None:
+            on_stage("scratch")
+        stage_start = time.perf_counter()
+        model_manager.load_scratch_model_if_needed()
+        _check_cancel()
+        scratch_fn = (
+            apply_scratch_repair
+            if apply_scratch_repair is not _ORIG_APPLY_SCRATCH_REPAIR
+            else _processing.apply_scratch_repair
+        )
+        mask_threshold = (
+            SCRATCH_MASK_THRESHOLD
+            if SCRATCH_MASK_THRESHOLD != _ORIG_SCRATCH_MASK_THRESHOLD
+            else _processing.SCRATCH_MASK_THRESHOLD
+        )
+        inpaint_radius = (
+            SCRATCH_INPAINT_RADIUS
+            if SCRATCH_INPAINT_RADIUS != _ORIG_SCRATCH_INPAINT_RADIUS
+            else _processing.SCRATCH_INPAINT_RADIUS
+        )
+        working_img = scratch_fn(
+            working_img,
+            model_manager.scratch_model,
+            model_manager.device,
+            mask_threshold,
+            inpaint_radius,
+        )
+        if timing is not None:
+            timing["scratch"] = round(time.perf_counter() - stage_start, 3)
+
+    # 2. Upscale
+    _check_cancel()
+    if on_progress is not None:
+        on_progress(0.10, f"Upscaling image (x{scale})...")
+    if on_stage is not None:
+        on_stage("upscale")
+    stage_start = time.perf_counter()
+    h_in, w_in = working_img.shape[:2]
+    tile = auto_tile_size(h_in, w_in, scale)
+    sr_base, _ = model_manager.enhance(working_img, scale, tile)
+    if timing is not None:
+        timing["upscale"] = round(time.perf_counter() - stage_start, 3)
+    output = sr_base
+
+    _check_cancel()
+    if on_progress is not None:
+        on_progress(0.65, "Upscale complete. Refining details...")
+    if on_stage is not None:
+        on_stage("refine")
+
+    # 3. Face enhancement
+    used_face_enhance = False
+    if face_enhance:
+        _check_cancel()
+        if on_progress is not None:
+            on_progress(0.70, "Applying face enhancement...")
+        if on_stage is not None:
+            on_stage("face")
+        stage_start = time.perf_counter()
+        try:
+            if (
+                model_manager.face_enhancer is None
+                or model_manager.face_enhancer_scale != scale
+            ):
+                model_manager.load_face_enhancer(scale)
+            _check_cancel()
+            _, _, face_output = model_manager.face_enhancer.enhance(
+                working_img, has_aligned=False, only_center_face=False, paste_back=True,
+            )
+            if face_output is not None:
+                output = blend_images(face_output, sr_base, face_blend)
+                used_face_enhance = True
+        except UserCancelledError:
+            raise
+        except Exception as e:
+            logger.warning("Face enhance failed: %s", e)
+        if timing is not None:
+            timing["face"] = round(time.perf_counter() - stage_start, 3)
+
+    # 4. Blend + edge ringing + unsharp mask
+    _check_cancel()
+    if on_progress is not None:
+        on_progress(0.80, "Blending fine details...")
+    if on_stage is not None:
+        on_stage("blend")
+    stage_start = time.perf_counter()
+    if natural_blend <= 0.0 and texture_boost <= 0.0:
+        output = suppress_edge_ringing(output, working_img, strength=0.25)
+    else:
+        dehalo_strength = 0.62 if natural_blend <= 0.02 else 0.50
+        output = suppress_edge_ringing(output, working_img, strength=dehalo_strength)
+        output = blend_with_lr(output, working_img, natural_blend)
+        output = apply_unsharp_mask(output, texture_boost, blend_weight=natural_blend)
+    if timing is not None:
+        timing["blend"] = round(time.perf_counter() - stage_start, 3)
+
+    # 5. Texture generation
+    tex_enabled = (
+        TEXTURE_ENABLED
+        if TEXTURE_ENABLED != _ORIG_TEXTURE_ENABLED
+        else _processing.TEXTURE_ENABLED
+    )
+    tex_model_id = (
+        TEXTURE_MODEL_ID
+        if TEXTURE_MODEL_ID != _ORIG_TEXTURE_MODEL_ID
+        else _processing.TEXTURE_MODEL_ID
+    )
+    if tex_enabled and tex_model_id:
+        try:
+            _check_cancel()
+            if on_progress is not None:
+                on_progress(0.88, "Generating texture details...")
+            if on_stage is not None:
+                on_stage("texture")
+            stage_start = time.perf_counter()
+            output = model_manager.apply_texture_generation(
+                output, cancel_check=cancel_check
+            )
+            if timing is not None:
+                timing["texture"] = round(time.perf_counter() - stage_start, 3)
+        except UserCancelledError:
+            raise
+        except Exception as e:
+            logger.warning("Texture generation skipped: %s", e)
+
+    # 6. Film grain (with grain_cap logic)
+    _check_cancel()
+    grain_cap = 0.02 if (natural_blend <= 0.0 and texture_boost <= 0.0) else film_grain
+    effective_grain = (
+        min(film_grain, grain_cap)
+        if (natural_blend <= 0.0 and texture_boost <= 0.0)
+        else film_grain
+    )
+    output = apply_film_grain(output, effective_grain)
+    _check_cancel()
+
+    return output, working_img, used_face_enhance
 
 
 class ModelLoadWorker(QThread):
@@ -37,8 +305,14 @@ class ModelLoadWorker(QThread):
 
     def run(self) -> None:
         try:
+            if self.isInterruptionRequested():
+                self.finished.emit(False, "Cancelled")
+                return
             self.progress.emit(0.3, "Loading model...")
             self.model_manager.load_esrgan(self.scale)
+            if self.isInterruptionRequested():
+                self.finished.emit(False, "Cancelled")
+                return
             self.progress.emit(1.0, f"Model x{self.scale} loaded")
             self.finished.emit(True, f"Model x{self.scale} loaded | Device: {self.model_manager.device}")
         except Exception as e:
@@ -62,14 +336,18 @@ class ProcessWorker(QThread):
         gt_img: Optional[np.ndarray],
         settings: Dict[str, Any],
         output_base_dir: Optional[str] = None,
+        input_revision: Optional[int] = None,
+        gt_path: Optional[str] = None,
     ) -> None:
         super().__init__()
         self.model_manager = model_manager
         self.img_input = img_input.copy()
         self.input_path = input_path
         self.gt_img = gt_img.copy() if gt_img is not None else None
-        self.settings = settings
+        self.gt_path = gt_path
+        self.settings = dict(settings)
         self.output_base_dir = output_base_dir
+        self.input_revision = input_revision
         self.output_path: Optional[str] = None
         self.run_dir: Optional[str] = None
         self.run_meta: Dict[str, Any] = {}
@@ -84,13 +362,12 @@ class ProcessWorker(QThread):
 
     def run(self) -> None:
         start_time = time.perf_counter()
-        scale = self.settings.get("scale", 4)
-        face_enhance = self.settings.get("face_enhance", False)
-        face_blend = float(np.clip(self.settings.get("face_blend", 0.65), 0.4, 0.9))
+        scale = int(self.settings.get("scale", 4))
+        face_enhance = bool(self.settings.get("face_enhance", False))
         natural_blend = float(np.clip(self.settings.get("natural_blend", 0.0), 0.0, 0.12))
         texture_boost = float(np.clip(self.settings.get("texture_boost", 0.08), 0.0, 0.35))
         film_grain = float(self.settings.get("film_grain", 0.0))
-        scratch_repair = self.settings.get("scratch_repair", False)
+        scratch_repair = bool(self.settings.get("scratch_repair", False))
 
         base_name = safe_basename(self.input_path)
         run_id = timestamp_str()
@@ -108,6 +385,7 @@ class ProcessWorker(QThread):
             "scale_factor": scale,
             "device": str(self.model_manager.device),
             "face_enhance": face_enhance,
+            "scratch_repair": scratch_repair,
             "natural_blend": natural_blend,
             "texture_boost": texture_boost,
             "film_grain": film_grain,
@@ -115,96 +393,15 @@ class ProcessWorker(QThread):
         }
 
         try:
-            input_img = self.img_input
-            output = None
-
-            # Scratch repair
-            if scratch_repair:
-                self._check_cancel()
-                self.progress.emit(0.05, "Repairing scratches...")
-                self.stage_changed.emit("scratch")
-                stage_start = time.perf_counter()
-                self.model_manager.load_scratch_model_if_needed()
-                from .processing import apply_scratch_repair, SCRATCH_MASK_THRESHOLD, SCRATCH_INPAINT_RADIUS
-                input_img = apply_scratch_repair(
-                    input_img, self.model_manager.scratch_model,
-                    self.model_manager.device,
-                    SCRATCH_MASK_THRESHOLD, SCRATCH_INPAINT_RADIUS,
-                )
-                self.run_meta["timing"]["scratch"] = round(time.perf_counter() - stage_start, 3)
-
-            # Upscale
-            self._check_cancel()
-            self.progress.emit(0.10, f"Upscaling image (x{scale})...")
-            self.stage_changed.emit("upscale")
-            stage_start = time.perf_counter()
-            h_in, w_in = input_img.shape[:2]
-            tile = auto_tile_size(h_in, w_in, scale)
-            sr_base, _ = self.model_manager.enhance(input_img, scale, tile)
-            self.run_meta["timing"]["upscale"] = round(time.perf_counter() - stage_start, 3)
-            output = sr_base
-
-            self._check_cancel()
-            self.progress.emit(0.65, "Upscale complete. Refining details...")
-            self.stage_changed.emit("refine")
-
-            # Face enhancement
-            used_face_enhance = False
-            if face_enhance:
-                self._check_cancel()
-                self.progress.emit(0.70, "Applying face enhancement...")
-                self.stage_changed.emit("face")
-                stage_start = time.perf_counter()
-                try:
-                    if (
-                        self.model_manager.face_enhancer is None
-                        or self.model_manager.face_enhancer_scale != scale
-                    ):
-                        self.model_manager.load_face_enhancer(scale)
-                    _, _, face_output = self.model_manager.face_enhancer.enhance(
-                        input_img, has_aligned=False, only_center_face=False, paste_back=True,
-                    )
-                    if face_output is not None:
-                        output = blend_images(face_output, sr_base, face_blend)
-                        used_face_enhance = True
-                except Exception as e:
-                    logger.warning("Face enhance failed: %s", e)
-                self.run_meta["timing"]["face"] = round(time.perf_counter() - stage_start, 3)
-
-            # Blend + texture + grain
-            self._check_cancel()
-            self.progress.emit(0.80, "Blending fine details...")
-            self.stage_changed.emit("blend")
-            stage_start = time.perf_counter()
-
-            if natural_blend <= 0.0 and texture_boost <= 0.0:
-                output = suppress_edge_ringing(output, input_img, strength=0.25)
-            else:
-                dehalo_strength = 0.62 if natural_blend <= 0.02 else 0.50
-                output = suppress_edge_ringing(output, input_img, strength=dehalo_strength)
-                output = blend_with_lr(output, input_img, natural_blend)
-                output = apply_unsharp_mask(output, texture_boost, blend_weight=natural_blend)
-            self.run_meta["timing"]["blend"] = round(time.perf_counter() - stage_start, 3)
-
-            # Texture generation
-            if TEXTURE_ENABLED and TEXTURE_MODEL_ID:
-                try:
-                    self._check_cancel()
-                    self.progress.emit(0.88, "Generating texture details...")
-                    self.stage_changed.emit("texture")
-                    stage_start = time.perf_counter()
-                    output = self.model_manager.apply_texture_generation(
-                        output, cancel_check=self._is_cancelled
-                    )
-                    self.run_meta["timing"]["texture"] = round(time.perf_counter() - stage_start, 3)
-                except UserCancelledError:
-                    raise
-                except Exception as e:
-                    logger.warning("Texture generation skipped: %s", e)
-
-            # Film grain
-            grain_cap = 0.02 if (natural_blend <= 0.0 and texture_boost <= 0.0) else film_grain
-            output = apply_film_grain(output, min(film_grain, grain_cap) if natural_blend <= 0.0 and texture_boost <= 0.0 else film_grain)
+            output, input_img, used_face_enhance = _run_restoration_pipeline(
+                self.model_manager,
+                self.img_input,
+                self.settings,
+                cancel_check=self._is_cancelled,
+                on_progress=self.progress.emit,
+                on_stage=self.stage_changed.emit,
+                timing=self.run_meta["timing"],
+            )
 
             self._check_cancel()
             self.progress.emit(0.95, "Finalizing...")
@@ -218,6 +415,13 @@ class ProcessWorker(QThread):
                 output = stable
 
             self.image_ready.emit(output)
+
+            if self.gt_img is not None:
+                try:
+                    metrics = calculate_metrics(output, self.gt_img)
+                    self.metrics_ready.emit(metrics)
+                except Exception as e:
+                    logger.warning("Metrics calculation in worker failed: %s", e)
 
             # Save input snapshot
             input_snap_path = os.path.join(self.run_dir, f"{base_name}_input.png")
@@ -264,19 +468,47 @@ class BatchWorker(QThread):
     ) -> None:
         super().__init__()
         self.model_manager = model_manager
-        self.file_list = file_list
-        self.settings = settings
+        self.file_list = list(file_list)
+        self.settings = dict(settings)
         self.output_dir = output_dir
         self.retry_limit = retry_limit
         self.errors: List[str] = []
+        self.output_paths: List[str] = []
+
+    def _is_cancelled(self) -> bool:
+        return self.isInterruptionRequested()
 
     def run(self) -> None:
         total = len(self.file_list)
-        scale = self.settings.get("scale", 4)
-        errors = []
+        scale = int(self.settings.get("scale", 4))
+        errors: List[str] = []
+        ensure_dir(self.output_dir)
 
-        for idx, filepath in enumerate(self.file_list):
-            if self.isInterruptionRequested():
+        allocated_paths = allocate_batch_output_paths(
+            self.file_list, self.output_dir, scale
+        )
+        claimed_paths: set[str] = {
+            os.path.abspath(p).casefold() for p in allocated_paths
+        }
+        saved_paths: List[str] = []
+        cancelled = False
+
+        if total > 0 and not self._is_cancelled():
+            try:
+                _ensure_esrgan_scale(self.model_manager, scale)
+            except Exception as e:
+                logger.error("Batch ESRGAN model load failed: %s", e)
+                self.errors = [f"Model load x{scale}: {e}"]
+                self.finished.emit(
+                    False, f"Batch done with {len(self.errors)} errors", self.errors
+                )
+                return
+
+        for idx, (filepath, planned_out_path) in enumerate(
+            zip(self.file_list, allocated_paths)
+        ):
+            if self._is_cancelled():
+                cancelled = True
                 break
 
             basename = os.path.basename(filepath)
@@ -286,45 +518,53 @@ class BatchWorker(QThread):
             retries = 0
             success = False
             while retries <= self.retry_limit and not success:
+                if self._is_cancelled():
+                    cancelled = True
+                    break
                 try:
                     img = read_image(filepath)
                     if img is None:
                         raise RuntimeError(f"Failed to read: {basename}")
 
-                    h_in, w_in = img.shape[:2]
-                    tile = auto_tile_size(h_in, w_in, scale)
-                    sr_output, _ = self.model_manager.enhance(img, scale, tile)
+                    sr_output, _, _ = _run_restoration_pipeline(
+                        self.model_manager,
+                        img,
+                        self.settings,
+                        cancel_check=self._is_cancelled,
+                    )
 
-                    # Apply post-processing
-                    natural_blend = self.settings.get("natural_blend", 0.0)
-                    texture_boost = self.settings.get("texture_boost", 0.08)
-                    film_grain = self.settings.get("film_grain", 0.0)
+                    if self._is_cancelled():
+                        cancelled = True
+                        break
 
-                    if natural_blend <= 0.0 and texture_boost <= 0.0:
-                        sr_output = suppress_edge_ringing(sr_output, img, strength=0.25)
-                    else:
-                        dehalo = 0.62 if natural_blend <= 0.02 else 0.50
-                        sr_output = suppress_edge_ringing(sr_output, img, strength=dehalo)
-                        sr_output = blend_with_lr(sr_output, img, natural_blend)
-                        sr_output = apply_unsharp_mask(sr_output, texture_boost, blend_weight=natural_blend)
-
-                    sr_output = apply_film_grain(sr_output, film_grain)
-
-                    stem = os.path.splitext(basename)[0]
-                    out_path = os.path.join(self.output_dir, f"{stem}_x{scale}.png")
+                    out_path = _ensure_non_overwriting_path(
+                        planned_out_path, claimed_paths
+                    )
                     save_image(out_path, sr_output)
+                    saved_paths.append(out_path)
                     success = True
 
+                except UserCancelledError:
+                    cancelled = True
+                    break
                 except Exception as e:
+                    if self._is_cancelled():
+                        cancelled = True
+                        break
                     retries += 1
                     if retries > self.retry_limit:
                         errors.append(f"{basename}: {e}")
                         logger.error("Batch item failed: %s - %s", basename, e)
 
+            if cancelled or self._is_cancelled():
+                cancelled = True
+                break
+
             self.item_done.emit(idx, total)
 
+        self.output_paths = saved_paths
         self.errors = errors
-        if self.isInterruptionRequested():
+        if cancelled or self._is_cancelled():
             self.finished.emit(False, "Batch cancelled", errors)
         elif errors:
             self.finished.emit(False, f"Batch done with {len(errors)} errors", errors)

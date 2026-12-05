@@ -1,4 +1,5 @@
 import os
+import re
 import cv2
 import time
 import math
@@ -6,8 +7,15 @@ import csv
 import queue
 import threading
 import traceback
+import contextlib
 import numpy as np
-import torch
+
+try:
+    import torch
+    TORCH_OK = True
+except Exception:
+    torch = None
+    TORCH_OK = False
 
 from dataclasses import dataclass, asdict
 from typing import Optional, List, Tuple
@@ -51,8 +59,15 @@ DEFAULT_REALESRGAN_MODEL = r"C:\Users\ihggk\.cache\realesrgan\RealESRGAN_x4plus.
 # =========================
 # Utils
 # =========================
+IMAGE_EXTENSIONS = ('.jpg', '.jpeg', '.png', '.bmp', '.tiff', '.tif', '.webp')
+_DIV2K_LR_SUFFIX_RE = re.compile(
+    r"(?:[._-]?x(?:2|3|4|8)|[._-](?:lr|bicubic))$",
+    re.IGNORECASE,
+)
+
+
 def get_image_paths(directory: str) -> List[str]:
-    image_extensions = ('.jpg', '.jpeg', '.png', '.bmp', '.tiff', '.tif', '.webp')
+    image_extensions = IMAGE_EXTENSIONS
     image_paths: List[str] = []
     if not directory or (not os.path.isdir(directory)):
         return image_paths
@@ -73,8 +88,132 @@ def get_image_paths(directory: str) -> List[str]:
     return image_paths
 
 
+def resolve_sr_output_path(
+    sr_dir: str,
+    img_name: str,
+    save_overwrite: bool = True,
+    claimed_paths: Optional[set] = None,
+) -> str:
+    """Resolve a target SR output path.
+
+    When save_overwrite is False (or when another item in the same batch has
+    already claimed the target path), checks fallback candidates in order:
+    `<name>_sr<ext>`, `<name>_sr_1<ext>`, `<name>_sr_2<ext>`, ... until an
+    unclaimed non-existent path is found.
+    """
+    def _norm(p: str) -> str:
+        return os.path.normcase(os.path.abspath(p))
+
+    def _is_taken(p: str) -> bool:
+        if claimed_paths is not None and _norm(p) in claimed_paths:
+            return True
+        if (not save_overwrite) and os.path.exists(p):
+            return True
+        return False
+
+    candidate = os.path.join(sr_dir, img_name)
+    if not _is_taken(candidate):
+        if claimed_paths is not None:
+            claimed_paths.add(_norm(candidate))
+        return candidate
+
+    base, ext = os.path.splitext(img_name)
+    sr_candidate = os.path.join(sr_dir, f"{base}_sr{ext}")
+    if not _is_taken(sr_candidate):
+        if claimed_paths is not None:
+            claimed_paths.add(_norm(sr_candidate))
+        return sr_candidate
+
+    idx = 1
+    while True:
+        numbered_candidate = os.path.join(sr_dir, f"{base}_sr_{idx}{ext}")
+        if not _is_taken(numbered_candidate):
+            if claimed_paths is not None:
+                claimed_paths.add(_norm(numbered_candidate))
+            return numbered_candidate
+        idx += 1
+
+
+def resolve_gt_path(gt_dir: str, lr_path_or_name: str) -> Optional[str]:
+    """Resolve the HR/GT ground-truth path corresponding to an LR image.
+
+    Checks exact basename match first (e.g. `0801x4.png`), then strips common
+    DIV2K / SR scale & degradation suffixes from the stem (e.g. `x2`, `x3`,
+    `x4`, `x8`, `_x4`, `-x4`, `_lr`, `_bicubic`, case-insensitive, resolving
+    `0801x4.png` -> `0801.png`) across supported image extensions.
+    """
+    if not gt_dir or not lr_path_or_name or not os.path.isdir(gt_dir):
+        return None
+
+    img_name = os.path.basename(lr_path_or_name)
+    if not img_name:
+        return None
+
+    exact_path = os.path.join(gt_dir, img_name)
+    if os.path.isfile(exact_path):
+        return exact_path
+
+    stem, orig_ext = os.path.splitext(img_name)
+    if not stem:
+        return None
+
+    candidate_stems: List[str] = [stem]
+    cur_stem = stem
+    while True:
+        stripped = _DIV2K_LR_SUFFIX_RE.sub("", cur_stem)
+        if not stripped or stripped == cur_stem:
+            break
+        if stripped not in candidate_stems:
+            candidate_stems.append(stripped)
+        cur_stem = stripped
+
+    preferred_exts = ('.png', '.jpg', '.jpeg', '.bmp', '.tif', '.tiff', '.webp')
+    candidate_exts: List[str] = []
+    if orig_ext:
+        candidate_exts.append(orig_ext)
+        if orig_ext.lower() != orig_ext:
+            candidate_exts.append(orig_ext.lower())
+    for ext in preferred_exts:
+        if all(ext.lower() != existing.lower() for existing in candidate_exts):
+            candidate_exts.append(ext)
+
+    for cand_stem in candidate_stems:
+        for ext in candidate_exts:
+            cand_path = os.path.join(gt_dir, f"{cand_stem}{ext}")
+            if os.path.isfile(cand_path):
+                return cand_path
+
+    try:
+        entries = os.listdir(gt_dir)
+    except OSError:
+        return None
+
+    lower_file_map = {}
+    for entry in entries:
+        full_path = os.path.join(gt_dir, entry)
+        if os.path.isfile(full_path):
+            lower_file_map.setdefault(entry.lower(), full_path)
+
+    for cand_stem in candidate_stems:
+        for ext in candidate_exts:
+            matched = lower_file_map.get(f"{cand_stem}{ext}".lower())
+            if matched is not None:
+                return matched
+
+    return None
+
+
 def safe_imread_bgr(path: str) -> Optional[np.ndarray]:
+    if not path:
+        return None
     img = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+    if img is None and os.path.isfile(path):
+        try:
+            raw = np.fromfile(path, dtype=np.uint8)
+            if raw.size > 0:
+                img = cv2.imdecode(raw, cv2.IMREAD_UNCHANGED)
+        except Exception:
+            img = None
     if img is None:
         return None
 
@@ -299,6 +438,8 @@ class SuperResolutionWorker(threading.Thread):
         self.q.put(("done", ok, err, self.metrics, self.processed_paths, self.auto_csv_path))
 
     def _init_models(self):
+        if not TORCH_OK or torch is None:
+            raise RuntimeError("未检测到 PyTorch 依赖：pip install torch")
         device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
         self._log(f"Using device: {device}")
 
@@ -356,6 +497,7 @@ class SuperResolutionWorker(threading.Thread):
             upsampler, face_enhancer = self._init_models()
 
             total = len(image_paths)
+            claimed_sr_paths: set = set()
             for i, img_path in enumerate(image_paths, start=1):
                 if self.stop_event.is_set():
                     self._log("Stop requested. Exiting worker...")
@@ -373,7 +515,12 @@ class SuperResolutionWorker(threading.Thread):
                     h_in, w_in = img.shape[:2]
                     t0 = time.time()
 
-                    with torch.no_grad():
+                    grad_ctx = (
+                        torch.no_grad()
+                        if (torch is not None and hasattr(torch, "no_grad"))
+                        else contextlib.nullcontext()
+                    )
+                    with grad_ctx:
                         if face_enhancer is not None:
                             _, _, out = face_enhancer.enhance(
                                 img,
@@ -389,10 +536,12 @@ class SuperResolutionWorker(threading.Thread):
                     h_out, w_out = output.shape[:2]
                     t1 = time.time()
 
-                    sr_path = os.path.join(self.cfg.sr_dir, img_name)
-                    if (not self.cfg.save_overwrite) and os.path.exists(sr_path):
-                        base, ext = os.path.splitext(img_name)
-                        sr_path = os.path.join(self.cfg.sr_dir, f"{base}_sr{ext}")
+                    sr_path = resolve_sr_output_path(
+                        self.cfg.sr_dir,
+                        img_name,
+                        save_overwrite=self.cfg.save_overwrite,
+                        claimed_paths=claimed_sr_paths,
+                    )
 
                     ok = cv2.imwrite(sr_path, output)
                     if not ok:
@@ -436,8 +585,8 @@ class SuperResolutionWorker(threading.Thread):
                     )
 
                     if self.cfg.gt_dir and os.path.isdir(self.cfg.gt_dir):
-                        gt_path = os.path.join(self.cfg.gt_dir, img_name)
-                        gt = safe_imread_bgr(gt_path)
+                        gt_path = resolve_gt_path(self.cfg.gt_dir, img_path)
+                        gt = safe_imread_bgr(gt_path) if gt_path else None
                         if gt is not None:
                             gt = resize_to(gt, (h_out, w_out))
                             m.psnr_gt = float(psnr(output, gt))
@@ -461,7 +610,14 @@ class SuperResolutionWorker(threading.Thread):
                     self._log(traceback.format_exc())
 
             if self.cfg.eval_dir and self.metrics:
-                self.auto_csv_path = os.path.join(self.cfg.eval_dir, f"metrics_{now_stamp()}.csv")
+                csv_base = f"metrics_{now_stamp()}"
+                csv_path = os.path.join(self.cfg.eval_dir, f"{csv_base}.csv")
+                if (not self.cfg.save_overwrite) and os.path.exists(csv_path):
+                    csv_idx = 1
+                    while os.path.exists(os.path.join(self.cfg.eval_dir, f"{csv_base}_{csv_idx}.csv")):
+                        csv_idx += 1
+                    csv_path = os.path.join(self.cfg.eval_dir, f"{csv_base}_{csv_idx}.csv")
+                self.auto_csv_path = csv_path
                 try:
                     export_metrics_csv(self.auto_csv_path, self.metrics)
                     self._log(f"Auto exported CSV: {self.auto_csv_path}")
@@ -784,12 +940,19 @@ class ESRGANApp:
         lr_path = self.image_paths[idx]
         img_name = os.path.basename(lr_path)
 
-        sr_path = os.path.join(self.var_sr_dir.get().strip(), img_name) if self.var_sr_dir.get().strip() else ""
-        gt_path = os.path.join(self.var_gt_dir.get().strip(), img_name) if self.var_gt_dir.get().strip() else ""
+        sr_dir = self.var_sr_dir.get().strip()
+        gt_dir = self.var_gt_dir.get().strip()
+        sr_path = os.path.join(sr_dir, img_name) if sr_dir else ""
+        if sr_dir and not os.path.exists(sr_path):
+            base, ext = os.path.splitext(img_name)
+            alt_sr = os.path.join(sr_dir, f"{base}_sr{ext}")
+            if os.path.exists(alt_sr):
+                sr_path = alt_sr
+        gt_path = (resolve_gt_path(gt_dir, lr_path) or "") if gt_dir else ""
 
         self._set_preview(self.lbl_lr, lr_path, which="lr")
-        self._set_preview(self.lbl_sr, sr_path if os.path.exists(sr_path) else "", which="sr")
-        self._set_preview(self.lbl_gt, gt_path if os.path.exists(gt_path) else "", which="gt")
+        self._set_preview(self.lbl_sr, sr_path if (sr_path and os.path.exists(sr_path)) else "", which="sr")
+        self._set_preview(self.lbl_gt, gt_path if (gt_path and os.path.exists(gt_path)) else "", which="gt")
 
     def _set_preview(self, label: ttk.Label, path: str, which: str):
         if not PIL_OK:
