@@ -293,20 +293,50 @@ def load_case_metadata(
     return {}
 
 
-def load_image_bgr(image_path: str | Path) -> np.ndarray:
-    """Read a BGR image from disk."""
-    image = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+def load_image_bgr(
+    image_path: str | Path,
+    flags: int = cv2.IMREAD_COLOR,
+) -> np.ndarray:
+    """Read an image from disk using Unicode-safe file I/O on Windows."""
+    path = Path(image_path)
+    if not path.is_file():
+        raise RuntimeError(f"Failed to read image: {image_path}")
+    try:
+        raw_bytes = np.fromfile(path, dtype=np.uint8)
+    except OSError as exc:
+        raise RuntimeError(f"Failed to read image: {image_path}") from exc
+    if raw_bytes.size == 0:
+        raise RuntimeError(f"Failed to read image: {image_path}")
+    try:
+        image = cv2.imdecode(raw_bytes, flags)
+    except cv2.error as exc:
+        raise RuntimeError(f"Failed to read image: {image_path}") from exc
     if image is None:
         raise RuntimeError(f"Failed to read image: {image_path}")
     return image
 
 
 def save_image_bgr(image_path: str | Path, image_bgr: np.ndarray) -> Path:
-    """Write a BGR image to disk."""
+    """Write an image to disk using Unicode-safe file I/O on Windows."""
     output_path = Path(image_path)
-    ensure_dir(output_path.parent)
-    if not cv2.imwrite(str(output_path), image_bgr):
+    if (
+        image_bgr is None
+        or not isinstance(image_bgr, np.ndarray)
+        or image_bgr.size == 0
+        or not output_path.suffix
+    ):
         raise RuntimeError(f"Failed to save image: {output_path}")
+    ensure_dir(output_path.parent)
+    try:
+        success, encoded = cv2.imencode(output_path.suffix, image_bgr)
+    except cv2.error as exc:
+        raise RuntimeError(f"Failed to save image: {output_path}") from exc
+    if not success or encoded is None:
+        raise RuntimeError(f"Failed to save image: {output_path}")
+    try:
+        output_path.write_bytes(encoded.tobytes())
+    except OSError as exc:
+        raise RuntimeError(f"Failed to save image: {output_path}") from exc
     return output_path
 
 
@@ -367,6 +397,41 @@ def resolve_device(device_name: str):
     return torch_module.device(device_name)
 
 
+_CHECKPOINT_WRAPPER_KEYS: tuple[str, ...] = (
+    "params_ema",
+    "params",
+    "state_dict",
+    "model_state_dict",
+)
+
+
+def unwrap_checkpoint_state_dict(
+    checkpoint: Mapping[str, Any],
+    source: str | Path | None = None,
+) -> dict[str, Any]:
+    """Unwrap nested checkpoint dicts and strip DataParallel module. prefixes."""
+    if not isinstance(checkpoint, Mapping):
+        label = f": {source}" if source is not None else ""
+        raise RuntimeError(f"Unexpected checkpoint format{label}")
+
+    state: Mapping[str, Any] = checkpoint
+    for _ in range(2):
+        unwrapped_next = False
+        for wrapper_key in _CHECKPOINT_WRAPPER_KEYS:
+            nested = state.get(wrapper_key)
+            if isinstance(nested, Mapping) and len(nested) > 0:
+                state = nested
+                unwrapped_next = True
+                break
+        if not unwrapped_next:
+            break
+
+    return {
+        str(key).removeprefix("module."): value
+        for key, value in state.items()
+    }
+
+
 def _torch_load_state_dict(model_path: Path, device) -> dict[str, Any]:
     """Load a torch checkpoint and normalize its top-level structure."""
     torch_module, _ = _require_torch()
@@ -375,42 +440,53 @@ def _torch_load_state_dict(model_path: Path, device) -> dict[str, Any]:
     except TypeError:
         state = torch_module.load(str(model_path), map_location=device)
 
-    if isinstance(state, dict):
-        for key in ("params_ema", "params", "state_dict", "model_state_dict"):
-            nested = state.get(key)
-            if isinstance(nested, dict):
-                state = nested
-                break
+    return unwrap_checkpoint_state_dict(state, source=model_path)
 
-    if not isinstance(state, dict):
-        raise RuntimeError(f"Unexpected checkpoint format: {model_path}")
 
-    return {
-        str(key).removeprefix("module."): value
-        for key, value in state.items()
-    }
+def _normalize_rdb_names(key_fragment: str) -> str:
+    """Normalize lowercase BasicSR rdb1..3 segment names to local RDB1..3."""
+    return (
+        key_fragment.replace(".rdb1.", ".RDB1.")
+        .replace(".rdb2.", ".RDB2.")
+        .replace(".rdb3.", ".RDB3.")
+    )
 
 
 def normalize_esrgan_state_dict_keys(
-    state_dict: dict[str, Any],
+    state_dict: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """Convert old BasicSR ESRGAN key names to the local RRDBNet_arch layout."""
+    """Normalize BasicSR (body.*), legacy (model.*), or native ESRGAN state_dict keys."""
+    unwrapped = unwrap_checkpoint_state_dict(state_dict)
     normalized: dict[str, Any] = {}
-    for key, value in state_dict.items():
+    for key, value in unwrapped.items():
         mapped_key = key
-        if key.startswith("model.0."):
+        if key.startswith("body."):
+            mapped_key = _normalize_rdb_names(f"RRDB_trunk.{key[len('body.'):]}")
+        elif key.startswith("conv_body."):
+            mapped_key = f"trunk_conv.{key[len('conv_body.'):]}"
+        elif key.startswith("conv_up1."):
+            mapped_key = f"upconv1.{key[len('conv_up1.'):]}"
+        elif key.startswith("conv_up2."):
+            mapped_key = f"upconv2.{key[len('conv_up2.'):]}"
+        elif key.startswith("conv_hr."):
+            mapped_key = f"HRconv.{key[len('conv_hr.'):]}"
+        elif key.startswith("RRDB_trunk."):
+            mapped_key = _normalize_rdb_names(key)
+        elif key.startswith("model.0."):
             mapped_key = key.replace("model.0.", "conv_first.", 1)
         elif key.startswith("model.1.sub."):
-            mapped_key = key.replace("model.1.sub.", "", 1)
-            mapped_key = mapped_key.replace(".conv1.0.", ".conv1.")
-            mapped_key = mapped_key.replace(".conv2.0.", ".conv2.")
-            mapped_key = mapped_key.replace(".conv3.0.", ".conv3.")
-            mapped_key = mapped_key.replace(".conv4.0.", ".conv4.")
-            mapped_key = mapped_key.replace(".conv5.0.", ".conv5.")
-            if mapped_key.startswith("23."):
-                mapped_key = mapped_key.replace("23.", "trunk_conv.", 1)
+            sub_key = key.replace("model.1.sub.", "", 1)
+            sub_key = sub_key.replace(".conv1.0.", ".conv1.")
+            sub_key = sub_key.replace(".conv2.0.", ".conv2.")
+            sub_key = sub_key.replace(".conv3.0.", ".conv3.")
+            sub_key = sub_key.replace(".conv4.0.", ".conv4.")
+            sub_key = sub_key.replace(".conv5.0.", ".conv5.")
+            sub_key = _normalize_rdb_names(f".{sub_key}")[1:]
+            head, sep, tail = sub_key.partition(".")
+            if sep and head.isdigit() and not tail.startswith("RDB"):
+                mapped_key = f"trunk_conv.{tail}"
             else:
-                mapped_key = f"RRDB_trunk.{mapped_key}"
+                mapped_key = f"RRDB_trunk.{sub_key}"
         elif key.startswith("model.3."):
             mapped_key = key.replace("model.3.", "upconv1.", 1)
         elif key.startswith("model.6."):
@@ -464,11 +540,26 @@ def load_srcnn_model(model_path: Path, device):
     return _load_state_dict_model(model, model_path, device)
 
 
-def load_esrgan_model(model_path: Path, device):
-    """Load the ESRGAN RRDBNet x4 model."""
+def _resolve_esrgan_rrdbnet_cls():
+    """Return the local RRDBNet class, importing lazily once PyTorch is available."""
+    global _ESRGANRRDBNet
+    _require_torch()
+    if _ESRGANRRDBNet is not None:
+        return _ESRGANRRDBNet
+    try:
+        module = importlib.import_module("RRDBNet_arch")
+        _ESRGANRRDBNet = getattr(module, "RRDBNet", None)
+    except Exception as exc:
+        raise ImportError("Local RRDBNet_arch.py is required for ESRGAN inference") from exc
     if _ESRGANRRDBNet is None:
         raise ImportError("Local RRDBNet_arch.py is required for ESRGAN inference")
-    model = _ESRGANRRDBNet(3, 3, 64, 23, gc=32).to(device)
+    return _ESRGANRRDBNet
+
+
+def load_esrgan_model(model_path: Path, device):
+    """Load the ESRGAN RRDBNet x4 model."""
+    rrdbnet_cls = _resolve_esrgan_rrdbnet_cls()
+    model = rrdbnet_cls(3, 3, 64, 23, gc=32).to(device)
     return _load_state_dict_model(
         model,
         model_path,
@@ -903,6 +994,7 @@ def write_metrics_files(
             for result in method_results
         ],
     }
+    ensure_dir(output_file_map["metrics_json"].parent)
     output_file_map["metrics_json"].write_text(
         json.dumps(payload, indent=2, ensure_ascii=False),
         encoding="utf-8",
@@ -917,6 +1009,7 @@ def write_metrics_files(
         lines.append(result["name"])
         lines.extend(format_metric_lines(result["psnr"], result["ssim"]))
         lines.append("")
+    ensure_dir(output_file_map["metrics_txt"].parent)
     output_file_map["metrics_txt"].write_text(
         "\n".join(lines).strip() + "\n",
         encoding="utf-8",

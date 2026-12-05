@@ -133,6 +133,8 @@ class ModelManager:
                 scale=scale, model_path=full_path, model=self.model,
                 tile=0, tile_pad=10, pre_pad=0, half=False, device=self.device,
             )
+            self.upsampler.tile_size = 0
+            self.upsampler.tile = 0
 
     # --- Face enhancement ---
 
@@ -222,13 +224,15 @@ class ModelManager:
     # --- Enhance (single image) ---
 
     def enhance(
-        self, img: np.ndarray, scale: int, tile: int = 0
+        self, img: np.ndarray, scale: int, tile: Optional[int] = 0
     ) -> Tuple[np.ndarray, Any]:
         """Run RealESRGAN enhancement."""
+        tile_val = 0 if tile is None else max(0, int(tile))
         with self._model_lock:
             if self.upsampler is None:
                 raise RuntimeError("Model not loaded")
-            self.upsampler.tile = tile
+            self.upsampler.tile_size = tile_val
+            self.upsampler.tile = tile_val
             upsampler_ref = self.upsampler
         return upsampler_ref.enhance(img, outscale=scale)
 

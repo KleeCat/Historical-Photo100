@@ -3,32 +3,139 @@ import logging
 import argparse
 from typing import Optional
 import numpy as np
-import torch
-import torchvision.transforms as transforms
 from PIL import Image
 import cv2
-from skimage.metrics import peak_signal_noise_ratio, structural_similarity
-import lpips
-from pytorch_fid import fid_score
 import matplotlib.pyplot as plt
-from scipy import fftpack
+
+try:
+    import torch
+except ImportError:
+    torch = None
+
+try:
+    import torchvision.transforms as transforms
+except ImportError:
+    transforms = None
+
+try:
+    from skimage.metrics import peak_signal_noise_ratio, structural_similarity
+except ImportError:
+    peak_signal_noise_ratio = None
+    structural_similarity = None
+
+try:
+    import lpips
+except ImportError:
+    lpips = None
+
+try:
+    from pytorch_fid import fid_score
+except ImportError:
+    fid_score = None
+
+try:
+    from scipy import fftpack
+except ImportError:
+    from numpy import fft as fftpack
 
 logger = logging.getLogger(__name__)
 
 
-class QuantitativeEvaluator:
-    def __init__(self, device: str = 'cuda' if torch.cuda.is_available() else 'cpu'):
-        self.device = device
-        self.transform = transforms.Compose([
-            transforms.ToTensor(),
-            transforms.Normalize(mean=[0.5, 0.5, 0.5], std=[0.5, 0.5, 0.5])
-        ])
+def _imread_unicode(path: str, flags: int = cv2.IMREAD_COLOR) -> Optional[np.ndarray]:
+    img = cv2.imread(path, flags)
+    if img is None and path and os.path.isfile(path):
         try:
-            self.lpips_model = lpips.LPIPS(net='vgg').to(device)
-            self.lpips_model.eval()
-        except (RuntimeError, OSError) as e:
-            logger.warning("LPIPS initialization failed: %s", e)
+            raw = np.fromfile(path, dtype=np.uint8)
+            if raw.size > 0:
+                img = cv2.imdecode(raw, flags)
+        except OSError:
+            img = None
+    return img
+
+
+def _compute_psnr(img1_y: np.ndarray, img2_y: np.ndarray, data_range: int = 255) -> float:
+    if peak_signal_noise_ratio is not None:
+        return float(peak_signal_noise_ratio(img1_y, img2_y, data_range=data_range))
+    a = img1_y.astype(np.float64)
+    b = img2_y.astype(np.float64)
+    mse = float(np.mean((a - b) ** 2))
+    if mse <= 1e-12:
+        return 100.0
+    return float(10.0 * np.log10((float(data_range) ** 2) / mse))
+
+
+def _compute_ssim(img1_y: np.ndarray, img2_y: np.ndarray, data_range: int = 255) -> float:
+    if structural_similarity is not None:
+        return float(structural_similarity(img1_y, img2_y, data_range=data_range))
+    c1 = (0.01 * float(data_range)) ** 2
+    c2 = (0.03 * float(data_range)) ** 2
+    a = img1_y.astype(np.float64)
+    b = img2_y.astype(np.float64)
+    mu1 = cv2.GaussianBlur(a, (11, 11), 1.5)
+    mu2 = cv2.GaussianBlur(b, (11, 11), 1.5)
+    mu1_sq = mu1 * mu1
+    mu2_sq = mu2 * mu2
+    mu1_mu2 = mu1 * mu2
+    sigma1_sq = cv2.GaussianBlur(a * a, (11, 11), 1.5) - mu1_sq
+    sigma2_sq = cv2.GaussianBlur(b * b, (11, 11), 1.5) - mu2_sq
+    sigma12 = cv2.GaussianBlur(a * b, (11, 11), 1.5) - mu1_mu2
+    numerator = (2.0 * mu1_mu2 + c1) * (2.0 * sigma12 + c2)
+    denominator = (mu1_sq + mu2_sq + c1) * (sigma1_sq + sigma2_sq + c2)
+    return float(np.mean(numerator / (denominator + 1e-12)))
+
+
+def compute_frequency_band_masks(shape: tuple[int, int]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Build strictly mutually-exclusive (low, mid, high) boolean masks
+    partitioning 100% of a 2D fftshifted spectrum with zero overlap."""
+    h, w = int(shape[0]), int(shape[1])
+    if h <= 0 or w <= 0:
+        empty = np.zeros((0, 0), dtype=bool)
+        return empty, empty, empty
+
+    center_y, center_x = h // 2, w // 2
+    y_coords, x_coords = np.ogrid[:h, :w]
+    dist_from_center = np.sqrt((y_coords - center_y) ** 2 + (x_coords - center_x) ** 2)
+
+    min_dim = min(h, w)
+    max_dist = float(dist_from_center.max()) if dist_from_center.size > 0 else 0.0
+
+    low_radius = float(max(int(min_dim * 0.05), 1))
+    mid_radius = float(max(int(min_dim * 0.15), int(low_radius) + 1))
+
+    if max_dist > 0.0 and mid_radius >= max_dist:
+        low_radius = max_dist / 3.0
+        mid_radius = (2.0 * max_dist) / 3.0
+
+    low_mask = dist_from_center <= low_radius
+    mid_mask = (dist_from_center > low_radius) & (dist_from_center <= mid_radius)
+    high_mask = dist_from_center > mid_radius
+    return low_mask, mid_mask, high_mask
+
+
+class QuantitativeEvaluator:
+    MAX_SPECTRUM_SAMPLES = 3
+
+    def __init__(self, device: Optional[str] = None):
+        if device is None:
+            device = 'cuda' if (torch is not None and torch.cuda.is_available()) else 'cpu'
+        self.device = device
+        self.transform = (
+            transforms.Compose([
+                transforms.ToTensor(),
+                transforms.Normalize(mean=[0.5, 0.5, 0.5], std=[0.5, 0.5, 0.5])
+            ])
+            if transforms is not None
+            else None
+        )
+        if lpips is None or torch is None:
             self.lpips_model = None
+        else:
+            try:
+                self.lpips_model = lpips.LPIPS(net='vgg').to(device)
+                self.lpips_model.eval()
+            except (RuntimeError, OSError) as e:
+                logger.warning("LPIPS initialization failed: %s", e)
+                self.lpips_model = None
 
     def check_path_exists(self, path: str) -> bool:
         """Check if the path exists"""
@@ -63,8 +170,8 @@ class QuantitativeEvaluator:
             return None, None
 
         try:
-            img1 = cv2.imread(img1_path)
-            img2 = cv2.imread(img2_path)
+            img1 = _imread_unicode(img1_path)
+            img2 = _imread_unicode(img2_path)
 
             if img1 is None or img2 is None:
                 logger.warning("Unable to read the image: %s or %s", img1_path, img2_path)
@@ -79,8 +186,8 @@ class QuantitativeEvaluator:
             else:
                 img1_y, img2_y = img1, img2
 
-            psnr_val = peak_signal_noise_ratio(img1_y, img2_y, data_range=255)
-            ssim_val = structural_similarity(img1_y, img2_y, data_range=255)
+            psnr_val = _compute_psnr(img1_y, img2_y, data_range=255)
+            ssim_val = _compute_ssim(img1_y, img2_y, data_range=255)
 
             return psnr_val, ssim_val
         except (cv2.error, ValueError, OSError) as e:
@@ -89,7 +196,7 @@ class QuantitativeEvaluator:
 
     def calculate_lpips(self, img1_path: str, img2_path: str) -> Optional[float]:
         """Calculate the LPIPS perceptual similarity"""
-        if self.lpips_model is None:
+        if self.lpips_model is None or self.transform is None or torch is None:
             logger.warning("The LPIPS model is unavailable")
             return None
 
@@ -116,6 +223,9 @@ class QuantitativeEvaluator:
         """Calculate the FID index"""
         if not self.check_path_exists(real_images_dir) or not self.check_path_exists(generated_images_dir):
             return 999.0
+        if fid_score is None:
+            logger.warning("pytorch_fid is unavailable")
+            return 999.0
 
         try:
             fid_value = fid_score.calculate_fid_given_paths(
@@ -129,61 +239,52 @@ class QuantitativeEvaluator:
             logger.error("Error calculating FID: %s", e)
             return 999.0
 
-    def frequency_analysis(self, image_path: str, save_spectrum_path: Optional[str] = None) -> dict:
-        """Frequency domain energy analysis"""
+    @staticmethod
+    def compute_frequency_band_masks(shape: tuple[int, int]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        return compute_frequency_band_masks(shape)
+
+    def frequency_analysis(
+        self,
+        image_path: str,
+        save_spectrum_path: Optional[str] = None,
+        include_spectrum: bool = True,
+    ) -> dict:
+        """Frequency domain energy analysis with strictly mutually-exclusive bands"""
         if not self.check_path_exists(image_path):
-            return {'low_freq_energy': 0, 'mid_freq_energy': 0, 'high_freq_energy': 0, 'spectrum': None}
+            return {'low_freq_energy': 0.0, 'mid_freq_energy': 0.0, 'high_freq_energy': 0.0, 'spectrum': None}
 
         try:
-            img = cv2.imread(image_path, cv2.IMREAD_GRAYSCALE)
+            img = _imread_unicode(image_path, cv2.IMREAD_GRAYSCALE)
             if img is None:
-                return {'low_freq_energy': 0, 'mid_freq_energy': 0, 'high_freq_energy': 0, 'spectrum': None}
+                return {'low_freq_energy': 0.0, 'mid_freq_energy': 0.0, 'high_freq_energy': 0.0, 'spectrum': None}
 
             f_transform = fftpack.fft2(img)
             f_shift = fftpack.fftshift(f_transform)
             magnitude_spectrum = 20 * np.log(np.abs(f_shift) + 1)
 
             if save_spectrum_path:
-                plt.figure(figsize=(8, 6))
+                fig = plt.figure(figsize=(8, 6))
                 plt.imshow(magnitude_spectrum, cmap='hot')
                 plt.colorbar()
                 plt.title(f'Frequency Spectrum - {os.path.basename(image_path)}')
                 plt.savefig(save_spectrum_path, dpi=300, bbox_inches='tight')
-                plt.close()
+                plt.close(fig)
 
-            h, w = magnitude_spectrum.shape
-            center_y, center_x = h // 2, w // 2
-            min_dim = min(h, w)
+            low_mask, mid_mask, high_mask = self.compute_frequency_band_masks(magnitude_spectrum.shape)
 
-            # Proportional frequency band boundaries
-            low_radius = max(int(min_dim * 0.05), 1)
-            mid_radius = max(int(min_dim * 0.15), low_radius + 1)
-
-            # Create distance map from center
-            y_coords, x_coords = np.ogrid[:h, :w]
-            dist_from_center = np.sqrt((y_coords - center_y) ** 2 + (x_coords - center_x) ** 2)
-
-            # Low frequency: within low_radius
-            low_mask = dist_from_center <= low_radius
-            energy_low = np.mean(magnitude_spectrum[low_mask]) if np.any(low_mask) else 0
-
-            # Mid frequency: between low_radius and mid_radius
-            mid_mask = (dist_from_center > low_radius) & (dist_from_center <= mid_radius)
-            energy_mid = np.mean(magnitude_spectrum[mid_mask]) if np.any(mid_mask) else 0
-
-            # High frequency: beyond mid_radius
-            high_mask = dist_from_center > mid_radius
-            energy_high = np.mean(magnitude_spectrum[high_mask]) if np.any(high_mask) else 0
+            energy_low = float(np.mean(magnitude_spectrum[low_mask])) if np.any(low_mask) else 0.0
+            energy_mid = float(np.mean(magnitude_spectrum[mid_mask])) if np.any(mid_mask) else 0.0
+            energy_high = float(np.mean(magnitude_spectrum[high_mask])) if np.any(high_mask) else 0.0
 
             return {
                 'low_freq_energy': energy_low,
                 'mid_freq_energy': energy_mid,
                 'high_freq_energy': energy_high,
-                'spectrum': magnitude_spectrum
+                'spectrum': magnitude_spectrum if include_spectrum else None
             }
         except (ValueError, OSError) as e:
             logger.error("Error during frequency domain analysis: %s", e)
-            return {'low_freq_energy': 0, 'mid_freq_energy': 0, 'high_freq_energy': 0, 'spectrum': None}
+            return {'low_freq_energy': 0.0, 'mid_freq_energy': 0.0, 'high_freq_energy': 0.0, 'spectrum': None}
 
     def comprehensive_evaluation(self, lr_dir: str, hr_dir: str, sr_dir: str, output_dir: str) -> tuple[list, float]:
         """comprehensive assessment"""
@@ -208,7 +309,7 @@ class QuantitativeEvaluator:
 
         results = []
         frequency_results = []
-        max_spectrum_samples = 3
+        max_spectrum_samples = self.MAX_SPECTRUM_SAMPLES
         valid_count = 0
 
         for idx, img_name in enumerate(image_names):
@@ -236,9 +337,11 @@ class QuantitativeEvaluator:
                 logger.warning("LPIPS unavailable for %s; continuing without LPIPS", img_name)
                 lpips_val = float('nan')
 
-            freq_hr = self.frequency_analysis(hr_path)
-            freq_sr = self.frequency_analysis(sr_path)
-            freq_lr = self.frequency_analysis(lr_path)
+            # Retain full 2D spectrum arrays ONLY for at most max_spectrum_samples (<=3) plotted samples
+            keep_spectrum = len(frequency_results) < max_spectrum_samples
+            freq_hr = self.frequency_analysis(hr_path, include_spectrum=keep_spectrum)
+            freq_sr = self.frequency_analysis(sr_path, include_spectrum=keep_spectrum)
+            freq_lr = self.frequency_analysis(lr_path, include_spectrum=keep_spectrum)
 
             result = {
                 'image_name': img_name,
@@ -254,7 +357,7 @@ class QuantitativeEvaluator:
             results.append(result)
 
             # Only keep spectrum data for visualization samples
-            if len(frequency_results) < max_spectrum_samples:
+            if keep_spectrum:
                 frequency_results.append({
                     'name': img_name,
                     'hr_spectrum': freq_hr['spectrum'],
@@ -316,12 +419,20 @@ Detailed results:
             report_text += f"{result['image_name']:<30} {result['psnr']:<10.4f} {result['ssim']:<10.4f} {lpips_display:<10}\n"
 
         report_text += f"\nFrequency domain energy analysis:\n"
+        avg_lr_low = np.mean([r['freq_analysis']['lr']['low_freq_energy'] for r in results])
+        avg_sr_low = np.mean([r['freq_analysis']['sr']['low_freq_energy'] for r in results])
+        avg_hr_low = np.mean([r['freq_analysis']['hr']['low_freq_energy'] for r in results])
+        avg_lr_mid = np.mean([r['freq_analysis']['lr']['mid_freq_energy'] for r in results])
+        avg_sr_mid = np.mean([r['freq_analysis']['sr']['mid_freq_energy'] for r in results])
+        avg_hr_mid = np.mean([r['freq_analysis']['hr']['mid_freq_energy'] for r in results])
         avg_lr_high = np.mean([r['freq_analysis']['lr']['high_freq_energy'] for r in results])
         avg_sr_high = np.mean([r['freq_analysis']['sr']['high_freq_energy'] for r in results])
         avg_hr_high = np.mean([r['freq_analysis']['hr']['high_freq_energy'] for r in results])
 
+        report_text += f"- Average low-frequency energy - LR: {avg_lr_low:.2f}, SR: {avg_sr_low:.2f}, HR: {avg_hr_low:.2f}\n"
+        report_text += f"- Average mid-frequency energy - LR: {avg_lr_mid:.2f}, SR: {avg_sr_mid:.2f}, HR: {avg_hr_mid:.2f}\n"
         report_text += f"- Average high-frequency energy - LR: {avg_lr_high:.2f}, SR: {avg_sr_high:.2f}, HR: {avg_hr_high:.2f}\n"
-        if avg_hr_high - avg_lr_high > 1e-6:
+        if abs(avg_hr_high - avg_lr_high) > 1e-6:
             recovery_rate = (avg_sr_high - avg_lr_high) / (avg_hr_high - avg_lr_high) * 100
             report_text += f"- High-frequency recovery rate: {recovery_rate:.2f}%\n"
         else:
@@ -353,9 +464,10 @@ Detailed results:
             try:
                 lr_path = self.find_matching_filename(data['name'], lr_dir)
                 if lr_path and os.path.exists(lr_path):
-                    lr_img = cv2.imread(lr_path)
-                    lr_img = cv2.cvtColor(lr_img, cv2.COLOR_BGR2RGB)
-                    axes[i, 0].imshow(lr_img)
+                    lr_img = _imread_unicode(lr_path)
+                    if lr_img is not None:
+                        lr_img = cv2.cvtColor(lr_img, cv2.COLOR_BGR2RGB)
+                        axes[i, 0].imshow(lr_img)
                 axes[i, 0].set_title(f'LR - {data["name"]}')
                 axes[i, 0].axis('off')
             except (cv2.error, OSError) as e:
@@ -363,7 +475,17 @@ Detailed results:
                 axes[i, 0].text(0.5, 0.5, 'Image loading failed', ha='center', va='center')
                 axes[i, 0].axis('off')
 
-            spectra = [data['lr_spectrum'], data['sr_spectrum'], data.get('hr_spectrum', None)]
+            lr_spec = data.get('lr_spectrum')
+            if lr_spec is None and data.get('lr_path'):
+                lr_spec = self.frequency_analysis(data['lr_path'], include_spectrum=True)['spectrum']
+            sr_spec = data.get('sr_spectrum')
+            if sr_spec is None and data.get('sr_path'):
+                sr_spec = self.frequency_analysis(data['sr_path'], include_spectrum=True)['spectrum']
+            hr_spec = data.get('hr_spectrum')
+            if hr_spec is None and data.get('hr_path'):
+                hr_spec = self.frequency_analysis(data['hr_path'], include_spectrum=True)['spectrum']
+
+            spectra = [lr_spec, sr_spec, hr_spec]
             titles = ['LR Spectrum', 'SR Spectrum', 'HR Spectrum']
 
             for k in range(3):
@@ -378,7 +500,7 @@ Detailed results:
 
         plt.tight_layout()
         plt.savefig(os.path.join(output_dir, 'frequency_comparison.png'), dpi=300, bbox_inches='tight')
-        plt.close()
+        plt.close(fig)
         logger.info("Frequency domain comparison chart generated")
 
     def plot_metrics_distribution(self, results: list, output_dir: str) -> None:
@@ -415,7 +537,7 @@ Detailed results:
 
             plt.tight_layout()
             plt.savefig(os.path.join(output_dir, 'metrics_distribution.png'), dpi=300, bbox_inches='tight')
-            plt.close()
+            plt.close(fig)
             logger.info("Metrics distribution chart generated.")
         except (ValueError, OSError) as e:
             logger.error("Error generating metrics distribution chart: %s", e)

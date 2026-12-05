@@ -11,15 +11,72 @@ import numpy as np
 from PySide6.QtGui import QImage, QPixmap
 
 
+def _normalize_dtype_uint8(img: np.ndarray) -> np.ndarray:
+    """Normalize image array bit depth to uint8 [0, 255] without crushing high-bit gradients."""
+    if img.dtype == np.uint8:
+        return img
+    if img.dtype == np.uint16:
+        return np.rint(img.astype(np.float32) / 257.0).clip(0.0, 255.0).astype(np.uint8)
+    if img.dtype == np.uint32:
+        return np.rint(img.astype(np.float64) / 16843009.0).clip(0.0, 255.0).astype(np.uint8)
+    if img.dtype == np.bool_:
+        return img.astype(np.uint8) * 255
+    if np.issubdtype(img.dtype, np.floating):
+        arr = img.astype(np.float32, copy=False)
+        if arr.size == 0:
+            return np.zeros(arr.shape, dtype=np.uint8)
+        finite_mask = np.isfinite(arr)
+        if not np.any(finite_mask):
+            return np.zeros(arr.shape, dtype=np.uint8)
+        finite_vals = arr[finite_mask]
+        min_finite = float(np.min(finite_vals))
+        max_finite = float(np.max(finite_vals))
+        scale_01 = min_finite >= -1e-6 and max_finite <= 1.0 + 1e-6
+        posinf_fill = 1.0 if scale_01 else 255.0
+        arr = np.nan_to_num(arr, nan=0.0, posinf=posinf_fill, neginf=0.0)
+        if scale_01:
+            arr = arr * 255.0
+        return np.rint(arr).clip(0.0, 255.0).astype(np.uint8)
+    if img.dtype == np.int16 and img.size > 0 and int(np.max(img)) > 255:
+        return (
+            np.rint(np.clip(img.astype(np.float32), 0.0, 32767.0) / (32767.0 / 255.0))
+            .clip(0.0, 255.0)
+            .astype(np.uint8)
+        )
+    return np.clip(img, 0, 255).astype(np.uint8)
+
+
+def normalize_to_uint8_bgr(img: np.ndarray) -> np.ndarray:
+    """Normalize arbitrary image array to 3-channel uint8 BGR."""
+    arr = _normalize_dtype_uint8(np.asarray(img))
+    if arr.size == 0:
+        if arr.ndim >= 2:
+            return np.zeros((arr.shape[0], arr.shape[1], 3), dtype=np.uint8)
+        return np.zeros((0, 0, 3), dtype=np.uint8)
+    if arr.ndim == 2:
+        return cv2.cvtColor(arr, cv2.COLOR_GRAY2BGR)
+    if arr.ndim == 3:
+        ch = arr.shape[2]
+        if ch == 3:
+            return arr
+        if ch == 4:
+            return cv2.cvtColor(arr, cv2.COLOR_BGRA2BGR)
+        if ch == 1:
+            return cv2.cvtColor(arr, cv2.COLOR_GRAY2BGR)
+        if ch == 2:
+            return cv2.cvtColor(arr[:, :, 0], cv2.COLOR_GRAY2BGR)
+        return arr[:, :, :3]
+    raise ValueError(f"Unsupported image shape: {arr.shape}")
+
+
 def numpy_to_qpixmap(img_bgr: np.ndarray) -> QPixmap:
     """BGR numpy array → QPixmap。"""
     if img_bgr is None:
         return QPixmap()
-    img = img_bgr
-    if img.ndim == 2:
-        img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
-    elif img.shape[2] == 4:
-        img = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
+    arr = np.asarray(img_bgr)
+    if arr.size == 0:
+        return QPixmap()
+    img = normalize_to_uint8_bgr(arr)
     rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
     h, w, ch = rgb.shape
     bytes_per_line = ch * w
@@ -112,18 +169,16 @@ def save_image(path: str, bgr_img: np.ndarray) -> str:
 
 
 def read_image(path: str) -> Optional[np.ndarray]:
-    """Read an image from disk, handling Unicode paths."""
+    """Read an image from disk, handling Unicode paths and normalizing to uint8 BGR."""
     if not path or not os.path.isfile(path):
         return None
     try:
         buf = np.fromfile(path, dtype=np.uint8)
-        img = cv2.imdecode(buf, cv2.IMREAD_UNCHANGED)
-        if img is None:
+        if buf.size == 0:
             return None
-        if img.ndim == 2:
-            img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
-        elif img.shape[2] == 4:
-            img = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
-        return img
+        img = cv2.imdecode(buf, cv2.IMREAD_UNCHANGED)
+        if img is None or img.size == 0:
+            return None
+        return normalize_to_uint8_bgr(img)
     except Exception:
         return None

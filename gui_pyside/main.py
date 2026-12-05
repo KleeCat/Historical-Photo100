@@ -65,10 +65,22 @@ class MainWindow(QMainWindow):
             os.path.dirname(self.project_dir), "output_config.json"
         )
 
-        # Worker references
+        # Worker references & close lifecycle tracking
         self._model_worker: Optional[ModelLoadWorker] = None
         self._process_worker: Optional[ProcessWorker] = None
         self._batch_worker: Optional[BatchWorker] = None
+        self._active_workers: List[Any] = []
+        self._close_hooked_ids: set[int] = set()
+        self._close_pending = False
+        self._close_retry_scheduled = False
+
+        # Monotonic input revision & bound restoration task snapshot
+        self._input_revision = 0
+        self._output_img: Optional[np.ndarray] = None
+        self._output_input_img: Optional[np.ndarray] = None
+        self._output_input_path: Optional[str] = None
+        self._output_scale: Optional[int] = None
+        self._output_feature_maps: List[Any] = []
 
         # Settings cache
         self._face_enhance = False
@@ -178,26 +190,166 @@ class MainWindow(QMainWindow):
         except Exception as e:
             logger.warning("Failed to save config: %s", e)
 
+    # --- Worker & task snapshot helpers ---
+
+    def _get_all_workers(self) -> List[Any]:
+        seen: set[int] = set()
+        workers: List[Any] = []
+        for w in (
+            self._model_worker,
+            self._process_worker,
+            self._batch_worker,
+            *self._active_workers,
+        ):
+            if w is not None and id(w) not in seen:
+                seen.add(id(w))
+                workers.append(w)
+        return workers
+
+    def _is_processing_or_batch_running(self) -> bool:
+        return bool(
+            (self._process_worker and self._process_worker.isRunning())
+            or (self._batch_worker and self._batch_worker.isRunning())
+        )
+
+    def _resolve_sender(self, explicit_worker: Any, fallback_worker: Any) -> Any:
+        if explicit_worker is not None:
+            return explicit_worker
+        if hasattr(self, "sender"):
+            sender = self.sender()
+            if sender is not None:
+                return sender
+        return fallback_worker
+
+    def _register_worker(self, worker: Any) -> None:
+        if worker is None:
+            return
+        if all(id(w) != id(worker) for w in self._active_workers):
+            self._active_workers.append(worker)
+        wid = id(worker)
+        if wid not in self._close_hooked_ids:
+            self._close_hooked_ids.add(wid)
+            worker.finished.connect(self._on_tracked_worker_finished)
+
+    def _on_tracked_worker_finished(self, *_args: Any) -> None:
+        self._active_workers = [
+            w for w in self._active_workers if w.isRunning()
+        ]
+        if self._close_pending:
+            self._check_deferred_close()
+
+    def _check_deferred_close(self) -> None:
+        if not self._close_pending:
+            return
+        for w in self._get_all_workers():
+            if w.isRunning():
+                w.wait(50)
+        if any(w.isRunning() for w in self._get_all_workers()):
+            if not self._close_retry_scheduled:
+                self._close_retry_scheduled = True
+                QTimer.singleShot(50, self._retry_deferred_close)
+            return
+        self._active_workers = []
+        self.close()
+
+    def _retry_deferred_close(self) -> None:
+        self._close_retry_scheduled = False
+        self._check_deferred_close()
+
+    def _set_bound_output(
+        self,
+        output_img: np.ndarray,
+        input_img: Optional[np.ndarray],
+        input_path: Optional[str],
+        scale: int,
+        feature_maps: Optional[List[Any]] = None,
+    ) -> None:
+        self.img_output = output_img
+        self._output_img = output_img
+        self._output_input_img = input_img.copy() if input_img is not None else None
+        self._output_input_path = input_path
+        self._output_scale = int(scale)
+        if feature_maps is not None:
+            self._output_feature_maps = list(feature_maps)
+
+    def _clear_bound_output(self) -> None:
+        self.img_output = None
+        self._output_img = None
+        self._output_input_img = None
+        self._output_input_path = None
+        self._output_scale = None
+        self._output_feature_maps = []
+
+    def _is_worker_for_current_input(self, worker: Optional[ProcessWorker]) -> bool:
+        if worker is None:
+            return False
+        if (
+            worker.input_revision is not None
+            and worker.input_revision != self._input_revision
+        ):
+            return False
+        if worker.input_path != self.input_path:
+            return False
+        return True
+
     # --- Model loading ---
 
     def _start_model_loading(self) -> None:
-        self._model_worker = ModelLoadWorker(self.model_manager, self.scale_factor)
-        self._model_worker.progress.connect(
-            lambda v, t: self.statusbar.set_status(t)
-        )
-        self._model_worker.finished.connect(self._on_model_loaded)
+        if self._close_pending:
+            return
+        worker = ModelLoadWorker(self.model_manager, self.scale_factor)
+        self._model_worker = worker
+        self._register_worker(worker)
+        worker.progress.connect(self._on_model_load_progress)
+        worker.finished.connect(self._on_model_loaded)
         self.sidebar.combo_scale.setEnabled(False)
-        self._model_worker.start()
+        worker.start()
 
-    def _on_model_loaded(self, success: bool, msg: str) -> None:
-        self.sidebar.combo_scale.setEnabled(True)
+    def _on_model_load_progress(
+        self,
+        value: float,
+        text: str,
+        worker: Optional[ModelLoadWorker] = None,
+    ) -> None:
+        if self._close_pending:
+            return
+        active_worker = self._resolve_sender(worker, self._model_worker)
+        if (
+            active_worker is not None
+            and self._model_worker is not None
+            and active_worker is not self._model_worker
+        ):
+            return
+        self.statusbar.set_status(text)
+
+    def _on_model_loaded(
+        self,
+        success: bool,
+        msg: str,
+        worker: Optional[ModelLoadWorker] = None,
+    ) -> None:
+        if self._close_pending:
+            return
+        active_worker = self._resolve_sender(worker, self._model_worker)
+        if (
+            active_worker is not None
+            and self._model_worker is not None
+            and active_worker is not self._model_worker
+        ):
+            return
+        if not self._is_processing_or_batch_running():
+            self.sidebar.combo_scale.setEnabled(True)
         if success:
             self.statusbar.set_status(msg)
+        elif msg == "Cancelled":
+            self.statusbar.set_status("Model load cancelled")
         else:
             self.statusbar.set_status("Model load failed")
             QMessageBox.critical(self, "Model Error", msg)
 
     def _on_scale_changed(self, scale: int) -> None:
+        if self._close_pending or self._is_processing_or_batch_running():
+            return
         self.scale_factor = scale
         self.statusbar.set_status(f"Switching to x{scale} model...")
         self._start_model_loading()
@@ -205,6 +357,8 @@ class MainWindow(QMainWindow):
     # --- File operations ---
 
     def open_image(self) -> None:
+        if self._close_pending:
+            return
         path, _ = QFileDialog.getOpenFileName(
             self, "Open Image", "", "Images (*.jpg *.png *.jpeg *.bmp)"
         )
@@ -214,9 +368,10 @@ class MainWindow(QMainWindow):
         if img is None:
             QMessageBox.critical(self, "Error", f"Failed to load image: {path}")
             return
+        self._input_revision += 1
         self.input_path = path
         self.img_input = img
-        self.img_output = None
+        self._clear_bound_output()
         self.img_gt = None
         self.gt_path = None
 
@@ -237,6 +392,8 @@ class MainWindow(QMainWindow):
         self._auto_tune_parameters()
 
     def load_gt(self) -> None:
+        if self._close_pending:
+            return
         path, _ = QFileDialog.getOpenFileName(
             self, "Load Ground Truth", "", "Images (*.jpg *.png *.jpeg *.bmp)"
         )
@@ -276,6 +433,8 @@ class MainWindow(QMainWindow):
     # --- Processing ---
 
     def start_processing(self) -> None:
+        if self._close_pending:
+            return
         if self._process_worker and self._process_worker.isRunning():
             return
         if self._batch_worker and self._batch_worker.isRunning():
@@ -284,58 +443,192 @@ class MainWindow(QMainWindow):
         if self.img_input is None:
             QMessageBox.information(self, "Info", "Please load an input image first.")
             return
-        if self.model_manager.upsampler is None:
+        if (
+            (self._model_worker and self._model_worker.isRunning())
+            or self.model_manager.upsampler is None
+        ):
             QMessageBox.warning(self, "Model", "Model is still loading. Please wait.")
             return
 
         self.display.reset_view()
+        self._clear_bound_output()
         # Clear stale feature maps from previous run
         with self.model_manager._state_lock:
             self.model_manager.feature_maps = []
         settings = self._gather_settings()
         output_dir = self._get_output_dir()
 
-        self._process_worker = ProcessWorker(
-            self.model_manager, self.img_input, self.input_path,
-            self.img_gt, settings, output_dir,
+        worker = ProcessWorker(
+            self.model_manager,
+            self.img_input,
+            self.input_path,
+            self.img_gt,
+            settings,
+            output_dir,
+            input_revision=self._input_revision,
+            gt_path=self.gt_path,
         )
-        self._process_worker.progress.connect(self._on_process_progress)
-        self._process_worker.image_ready.connect(self._on_process_image_ready)
-        self._process_worker.finished.connect(self._on_process_finished)
+        self._process_worker = worker
+        self._register_worker(worker)
+        worker.progress.connect(self._on_process_progress)
+        worker.image_ready.connect(self._on_process_image_ready)
+        worker.metrics_ready.connect(self._on_process_metrics_ready)
+        worker.finished.connect(self._on_process_finished)
 
         self.sidebar.set_processing_state(True)
         self.statusbar.start_timer()
         self.display.show_overlay("Processing...")
-        self._process_worker.start()
+        worker.start()
 
-    def _on_process_progress(self, value: float, text: str) -> None:
+    def _is_superseded_process_worker(self, active_worker: Optional[ProcessWorker]) -> bool:
+        return bool(
+            active_worker is not None
+            and self._process_worker is not None
+            and active_worker is not self._process_worker
+            and self._process_worker.isRunning()
+        )
+
+    def _on_process_progress(
+        self,
+        value: float,
+        text: str,
+        worker: Optional[ProcessWorker] = None,
+    ) -> None:
+        if self._close_pending:
+            return
+        active_worker = self._resolve_sender(worker, self._process_worker)
+        if self._is_superseded_process_worker(active_worker):
+            return
+        if (
+            active_worker is not None
+            and not self._is_worker_for_current_input(active_worker)
+        ):
+            return
         self.statusbar.set_progress(value)
         self.statusbar.set_status(text)
 
-    def _on_process_image_ready(self, img: object) -> None:
-        if isinstance(img, np.ndarray):
-            self.img_output = img
-            base = safe_basename(self.input_path)
-            self.display.show_output(img, f"{base}_x{self.scale_factor}.png")
+    def _on_process_image_ready(
+        self,
+        img: object,
+        worker: Optional[ProcessWorker] = None,
+    ) -> None:
+        if self._close_pending or not isinstance(img, np.ndarray):
+            return
+        active_worker = self._resolve_sender(worker, self._process_worker)
+        if self._is_superseded_process_worker(active_worker):
+            return
+        if active_worker is not None:
+            if not self._is_worker_for_current_input(active_worker):
+                return
+            task_input_img = active_worker.img_input
+            task_input_path = active_worker.input_path
+            task_scale = int(active_worker.settings.get("scale", self.scale_factor))
+        else:
+            task_input_img = self.img_input
+            task_input_path = self.input_path
+            task_scale = self.scale_factor
 
-    def _on_process_finished(self, success: bool, msg: str) -> None:
-        self.statusbar.stop_timer()
-        self.sidebar.set_processing_state(False)
+        self._set_bound_output(img, task_input_img, task_input_path, task_scale)
+        base = safe_basename(task_input_path)
+        self.display.show_output(img, f"{base}_x{task_scale}.png")
+
+    def _on_process_metrics_ready(
+        self,
+        metrics: dict,
+        worker: Optional[ProcessWorker] = None,
+    ) -> None:
+        if self._close_pending or not isinstance(metrics, dict):
+            return
+        active_worker = self._resolve_sender(worker, self._process_worker)
+        if self._is_superseded_process_worker(active_worker):
+            return
+        if (
+            active_worker is not None
+            and not self._is_worker_for_current_input(active_worker)
+        ):
+            return
+        psnr_val = metrics.get("psnr")
+        ssim_val = metrics.get("ssim")
+        psnr_text = f"PSNR: {psnr_val:.2f}" if psnr_val is not None else "PSNR: --"
+        ssim_text = f"SSIM: {ssim_val:.4f}" if ssim_val is not None else "SSIM: --"
+        gt_src = (active_worker.gt_path if active_worker is not None else None) or self.gt_path
+        gt_hint = f"GT: {os.path.basename(gt_src)}" if gt_src else ""
+        self.sidebar.update_metrics(psnr_text, ssim_text, gt_hint)
+
+    def _on_process_finished(
+        self,
+        success: bool,
+        msg: str,
+        worker: Optional[ProcessWorker] = None,
+    ) -> None:
+        active_worker = self._resolve_sender(worker, self._process_worker)
+        superseded_by_running = self._is_superseded_process_worker(active_worker)
+        batch_running = bool(self._batch_worker and self._batch_worker.isRunning())
+        if (
+            (
+                self._process_worker is None
+                or active_worker is self._process_worker
+                or not self._process_worker.isRunning()
+            )
+            and not batch_running
+        ):
+            self.statusbar.stop_timer()
+            self.sidebar.set_processing_state(False)
+            if self._model_worker and self._model_worker.isRunning():
+                self.sidebar.combo_scale.setEnabled(False)
+        if self._close_pending:
+            return
+        if superseded_by_running or batch_running:
+            if success and active_worker is not None:
+                self.last_run_dir = active_worker.run_dir
+            return
+        if (
+            active_worker is not None
+            and not self._is_worker_for_current_input(active_worker)
+        ):
+            if success:
+                self.last_run_dir = active_worker.run_dir
+                prev_base = safe_basename(active_worker.input_path)
+                cur_name = os.path.basename(self.input_path) if self.input_path else "current image"
+                self.statusbar.set_status(
+                    f"Saved {prev_base} in background; viewing {cur_name}"
+                )
+                self.display.set_toolbar_enabled(
+                    compare=False,
+                    features=False,
+                    folder=self.last_run_dir is not None,
+                    save=False,
+                )
+            elif msg != "Cancelled":
+                self.statusbar.set_status(f"Previous task failed: {msg}")
+            return
 
         if success:
             self.statusbar.set_status(msg)
-            self.last_run_dir = self._process_worker.run_dir if self._process_worker else None
-            has_features = bool(self.model_manager.feature_maps)
+            self.last_run_dir = active_worker.run_dir if active_worker else None
+            self._output_feature_maps = list(self.model_manager.feature_maps)
+            has_features = bool(self._output_feature_maps)
             self.display.set_toolbar_enabled(
                 compare=True, features=has_features,
                 folder=self.last_run_dir is not None, save=True,
             )
+            bound_in = (
+                self._output_input_img
+                if self._output_input_img is not None
+                else self.img_input
+            )
+            bound_out = (
+                self._output_img
+                if self._output_img is not None
+                else self.img_output
+            )
             self.sidebar.update_resolution(
-                (self.img_input.shape[1], self.img_input.shape[0]) if self.img_input is not None else None,
-                (self.img_output.shape[1], self.img_output.shape[0]) if self.img_output is not None else None,
+                (bound_in.shape[1], bound_in.shape[0]) if bound_in is not None else None,
+                (bound_out.shape[1], bound_out.shape[0]) if bound_out is not None else None,
             )
             self._update_metrics()
         else:
+            self._clear_bound_output()
             if msg == "Cancelled":
                 self.statusbar.set_status("Cancelled")
                 self.display.show_overlay("Cancelled")
@@ -355,13 +648,18 @@ class MainWindow(QMainWindow):
     # --- Batch processing ---
 
     def run_batch(self) -> None:
+        if self._close_pending:
+            return
         if self._process_worker and self._process_worker.isRunning():
             QMessageBox.information(self, "Info", "Processing is already running.")
             return
         if self._batch_worker and self._batch_worker.isRunning():
             QMessageBox.information(self, "Info", "Batch is already running.")
             return
-        if self.model_manager.upsampler is None:
+        if (
+            (self._model_worker and self._model_worker.isRunning())
+            or self.model_manager.upsampler is None
+        ):
             QMessageBox.warning(self, "Model", "Model is still loading.")
             return
 
@@ -393,29 +691,75 @@ class MainWindow(QMainWindow):
         settings = self._gather_settings()
         retry_limit = self.sidebar.spin_batch_retry.value()
 
-        self._batch_worker = BatchWorker(
+        worker = BatchWorker(
             self.model_manager, files, settings, batch_dir, retry_limit,
         )
-        self._batch_worker.item_started.connect(self._on_batch_item_started)
-        self._batch_worker.item_done.connect(self._on_batch_item_done)
-        self._batch_worker.progress.connect(self._on_process_progress)
-        self._batch_worker.finished.connect(self._on_batch_finished)
+        self._batch_worker = worker
+        self._register_worker(worker)
+        worker.item_started.connect(self._on_batch_item_started)
+        worker.item_done.connect(self._on_batch_item_done)
+        worker.progress.connect(self._on_batch_progress)
+        worker.finished.connect(self._on_batch_finished)
 
-        self.sidebar.set_batch_state(True)
+        self.sidebar.set_batch_running(True)
         self.statusbar.start_timer()
         self.display.hide_overlay()
         self.last_run_dir = batch_dir
-        self._batch_worker.start()
+        worker.start()
+
+    def _on_batch_progress(
+        self,
+        value: float,
+        text: str,
+        worker: Optional[BatchWorker] = None,
+    ) -> None:
+        if self._close_pending:
+            return
+        active_worker = self._resolve_sender(worker, self._batch_worker)
+        if (
+            active_worker is not None
+            and self._batch_worker is not None
+            and active_worker is not self._batch_worker
+            and self._batch_worker.isRunning()
+        ):
+            return
+        self.statusbar.set_progress(value)
+        self.statusbar.set_status(text)
 
     def _on_batch_item_started(self, idx: int, total: int, filename: str) -> None:
+        if self._close_pending:
+            return
         self.statusbar.set_status(f"Batch {idx + 1}/{total}: {filename}")
 
     def _on_batch_item_done(self, idx: int, total: int) -> None:
+        if self._close_pending:
+            return
         self.statusbar.set_progress((idx + 1) / total)
 
-    def _on_batch_finished(self, success: bool, msg: str, errors: list) -> None:
-        self.statusbar.stop_timer()
-        self.sidebar.set_processing_state(False)
+    def _on_batch_finished(
+        self,
+        success: bool,
+        msg: str,
+        errors: list,
+        worker: Optional[BatchWorker] = None,
+    ) -> None:
+        active_worker = self._resolve_sender(worker, self._batch_worker)
+        superseded_batch = bool(
+            active_worker is not None
+            and self._batch_worker is not None
+            and active_worker is not self._batch_worker
+            and self._batch_worker.isRunning()
+        )
+        process_running = bool(
+            self._process_worker and self._process_worker.isRunning()
+        )
+        if not superseded_batch and not process_running:
+            self.statusbar.stop_timer()
+            self.sidebar.set_batch_running(False)
+            if self._model_worker and self._model_worker.isRunning():
+                self.sidebar.combo_scale.setEnabled(False)
+        if self._close_pending or superseded_batch or process_running:
+            return
         self.statusbar.set_status(msg)
         self.display.set_toolbar_enabled(folder=self.last_run_dir is not None)
         if errors:
@@ -427,13 +771,33 @@ class MainWindow(QMainWindow):
     # --- Save / Export ---
 
     def save_comparison(self) -> None:
-        if self.img_input is None or self.img_output is None:
+        sr_img = self._output_img if self._output_img is not None else self.img_output
+        if sr_img is None:
             return
-        base_name = safe_basename(self.input_path)
+        if self._output_input_img is not None:
+            lr_img = self._output_input_img
+            src_path = self._output_input_path
+            scale = (
+                self._output_scale
+                if self._output_scale is not None
+                else self.scale_factor
+            )
+        else:
+            if self.img_input is None:
+                return
+            lr_img = self.img_input
+            src_path = self.input_path
+            scale = self.scale_factor
+
+        lr_snap = lr_img.copy()
+        sr_snap = sr_img.copy()
+        base_name = safe_basename(src_path)
+        scale_snap = int(scale)
+
         try:
-            sr_h, sr_w = self.img_output.shape[:2]
-            lr_up = cv2.resize(self.img_input, (sr_w, sr_h), interpolation=cv2.INTER_CUBIC)
-            preview = np.hstack([lr_up, self.img_output])
+            sr_h, sr_w = sr_snap.shape[:2]
+            lr_up = cv2.resize(lr_snap, (sr_w, sr_h), interpolation=cv2.INTER_CUBIC)
+            preview = np.hstack([lr_up, sr_snap])
         except Exception as e:
             QMessageBox.critical(self, "Error", f"Preview failed: {e}")
             return
@@ -447,7 +811,7 @@ class MainWindow(QMainWindow):
             out_dir = self._get_output_dir(f"compare/{base_name}_{timestamp_str()}")
             try:
                 pair_path, grid_path = make_comparison_images(
-                    self.img_input, self.img_output, self.scale_factor, base_name, out_dir,
+                    lr_snap, sr_snap, scale_snap, base_name, out_dir,
                 )
                 QMessageBox.information(
                     self, "Saved", f"Saved:\n{pair_path}\n{grid_path}"
@@ -460,11 +824,29 @@ class MainWindow(QMainWindow):
         dlg.exec()
 
     def export_features(self) -> None:
-        feature_maps = list(self.model_manager.feature_maps)
+        sr_img = self._output_img if self._output_img is not None else self.img_output
+        if sr_img is None and not self._output_feature_maps:
+            QMessageBox.information(self, "Info", "No feature maps captured.")
+            return
+        feature_maps = (
+            list(self._output_feature_maps)
+            if self._output_feature_maps
+            else list(self.model_manager.feature_maps)
+        )
         if not feature_maps:
             QMessageBox.information(self, "Info", "No feature maps captured.")
             return
-        base_name = safe_basename(self.input_path)
+        src_path = (
+            self._output_input_path
+            if self._output_input_path is not None
+            else self.input_path
+        )
+        scale_snap = (
+            self._output_scale
+            if self._output_scale is not None
+            else self.scale_factor
+        )
+        base_name = safe_basename(src_path)
         grids = [tensor_to_grid_image(t) for _, t in feature_maps]
         grids = [g for g in grids if g is not None]
         if not grids:
@@ -480,7 +862,7 @@ class MainWindow(QMainWindow):
             out_dir = self._get_output_dir(f"features/{base_name}_{timestamp_str()}")
             try:
                 saved = save_feature_grids(
-                    feature_maps, base_name, self.scale_factor, out_dir,
+                    feature_maps, base_name, scale_snap, out_dir,
                 )
                 QMessageBox.information(self, "Saved", f"Feature grids saved: {len(saved)}")
                 dialog.accept()
@@ -491,20 +873,33 @@ class MainWindow(QMainWindow):
         dlg.exec()
 
     def save_result(self) -> None:
-        if self.img_output is None:
+        sr_img = self._output_img if self._output_img is not None else self.img_output
+        if sr_img is None:
             return
+        sr_snap = sr_img.copy()
+        src_path = (
+            self._output_input_path
+            if self._output_input_path is not None
+            else self.input_path
+        )
+        scale_snap = (
+            self._output_scale
+            if self._output_scale is not None
+            else self.scale_factor
+        )
+        default_name = f"{safe_basename(src_path)}_x{scale_snap}.png"
 
         dlg = PreviewDialog(
-            self, "Result Preview", self.img_output, "", "Save As",
+            self, "Result Preview", sr_snap, "", "Save As",
         )
 
         def on_save(dialog):
             path, _ = QFileDialog.getSaveFileName(
-                self, "Save Result", "",
+                self, "Save Result", default_name,
                 "PNG (*.png);;JPG (*.jpg);;WebP (*.webp);;TIFF (*.tiff);;BMP (*.bmp)",
             )
             if path:
-                save_image(path, self.img_output)
+                save_image(path, sr_snap)
                 QMessageBox.information(self, "Saved", "Image saved successfully")
                 dialog.accept()
 
@@ -556,10 +951,16 @@ class MainWindow(QMainWindow):
         return out
 
     def _update_metrics(self) -> None:
-        if self.img_output is None or self.img_gt is None:
+        sr_img = self._output_img if self._output_img is not None else self.img_output
+        if sr_img is None or self.img_gt is None:
+            return
+        if (
+            self._output_input_path is not None
+            and self.input_path != self._output_input_path
+        ):
             return
         try:
-            result = calculate_metrics(self.img_output, self.img_gt)
+            result = calculate_metrics(sr_img, self.img_gt)
             psnr_text = f"PSNR: {result['psnr']:.2f}" if result["psnr"] is not None else "PSNR: --"
             ssim_text = f"SSIM: {result['ssim']:.4f}" if result["ssim"] is not None else "SSIM: --"
             self.sidebar.update_metrics(psnr_text, ssim_text, f"GT: {os.path.basename(self.gt_path or '')}")
@@ -599,13 +1000,38 @@ class MainWindow(QMainWindow):
             logger.warning("Auto tune failed: %s", e)
 
     def closeEvent(self, event) -> None:
+        workers = self._get_all_workers()
+        running = [w for w in workers if w.isRunning()]
+
+        for w in running:
+            wid = id(w)
+            if wid not in self._close_hooked_ids:
+                self._close_hooked_ids.add(wid)
+                w.finished.connect(self._on_tracked_worker_finished)
+            if hasattr(w, "requestInterruption"):
+                w.requestInterruption()
+
+        for w in running:
+            w.wait(100)
+
+        still_running = [w for w in workers if w.isRunning()]
+        if still_running:
+            event.ignore()
+            self._close_pending = True
+            self.sidebar.set_cancel_state()
+            self.sidebar.setEnabled(False)
+            self.display.set_toolbar_enabled(
+                compare=False, features=False, folder=False, save=False,
+            )
+            self.statusbar.set_status(
+                "Closing... waiting for background tasks to finish."
+            )
+            return
+
+        self._close_pending = False
+        self._active_workers = []
+        self.statusbar.stop_timer()
         self.model_manager.cleanup()
-        if self._process_worker and self._process_worker.isRunning():
-            self._process_worker.requestInterruption()
-            self._process_worker.wait(3000)
-        if self._batch_worker and self._batch_worker.isRunning():
-            self._batch_worker.requestInterruption()
-            self._batch_worker.wait(3000)
         event.accept()
 
 

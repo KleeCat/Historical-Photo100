@@ -68,6 +68,9 @@ class SidebarWidget(QScrollArea):
         self._layout.setSpacing(6)
         self.setWidget(container)
 
+        self._batch_running = False
+        self._pre_batch_enabled: dict[QWidget, bool] = {}
+
         self._build_title()
         self._build_input_card()
         self._build_settings_card()
@@ -356,19 +359,51 @@ class SidebarWidget(QScrollArea):
             self.btn_cancel.setText("Cancel")
             self.btn_cancel.setIcon(load_icon("x"))
 
-    def set_batch_state(self, running: bool) -> None:
-        """切换批处理状态。"""
-        self.btn_start.setEnabled(not running)
-        self.btn_batch.setEnabled(not running)
-        self.btn_cancel.setEnabled(running)
+    def _settings_controls(self) -> tuple[QWidget, ...]:
+        return (
+            self.combo_scale,
+            self.btn_output_dir,
+            self.chk_face,
+            self.chk_scratch,
+            self.slider_face_blend,
+            self.slider_natural_blend,
+            self.slider_texture_boost,
+            self.slider_film_grain,
+            self.spin_batch_retry,
+        )
+
+    def set_batch_running(self, running: bool) -> None:
+        """切换批处理运行状态，锁定/恢复倍率与模型修复参数控件。"""
         if running:
+            if not self._batch_running:
+                self._pre_batch_enabled = {
+                    ctrl: ctrl.isEnabled() for ctrl in self._settings_controls()
+                }
+            self._batch_running = True
+            for ctrl in self._settings_controls():
+                ctrl.setEnabled(False)
+            self.btn_start.setEnabled(False)
+            self.btn_batch.setEnabled(False)
+            self.btn_cancel.setEnabled(True)
             self.btn_start.setText("Batch Processing...")
             self.btn_start.setIcon(QIcon())
         else:
+            saved = self._pre_batch_enabled
+            self._batch_running = False
+            self._pre_batch_enabled = {}
+            for ctrl in self._settings_controls():
+                ctrl.setEnabled(saved.get(ctrl, True))
+            self.btn_start.setEnabled(True)
+            self.btn_batch.setEnabled(True)
+            self.btn_cancel.setEnabled(False)
             self.btn_start.setText("Start Restoration")
             self.btn_start.setIcon(load_icon("play", "#FFFFFF"))
             self.btn_cancel.setText("Cancel")
             self.btn_cancel.setIcon(load_icon("x"))
+
+    def set_batch_state(self, running: bool) -> None:
+        """切换批处理状态。"""
+        self.set_batch_running(running)
 
     def set_cancel_state(self) -> None:
         """显示取消中状态。"""

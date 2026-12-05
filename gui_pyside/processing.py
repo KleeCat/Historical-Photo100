@@ -11,7 +11,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 
-from .utils import ensure_dir, save_image, timestamp_str
+from .utils import ensure_dir, normalize_to_uint8_bgr, save_image, timestamp_str
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +87,13 @@ class ScratchUNet(nn.Module):
         self.out = nn.Conv2d(32, 1, kernel_size=1)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h, w = int(x.shape[-2]), int(x.shape[-1])
+        pad_h = (8 - h % 8) % 8
+        pad_w = (8 - w % 8) % 8
+        if pad_h > 0:
+            x = torch.cat([x] + [x[:, :, -1:, :]] * pad_h, dim=2)
+        if pad_w > 0:
+            x = torch.cat([x] + [x[:, :, :, -1:]] * pad_w, dim=3)
         d1 = self.down1(x)
         d2 = self.down2(self.pool1(d1))
         d3 = self.down3(self.pool2(d2))
@@ -97,7 +104,10 @@ class ScratchUNet(nn.Module):
         u2 = self.dec2(torch.cat([u2, d2], dim=1))
         u1 = self.up1(u2)
         u1 = self.dec1(torch.cat([u1, d1], dim=1))
-        return self.out(u1)
+        out = self.out(u1)
+        if pad_h > 0 or pad_w > 0:
+            out = out[:, :, :h, :w]
+        return out
 
 
 # --- 划痕修复函数 ---
@@ -137,17 +147,28 @@ def predict_scratch_mask(
     """Predict a binary scratch mask using the UNet model."""
     if model is None:
         return None
-    gray = cv2.cvtColor(bgr_img, cv2.COLOR_BGR2GRAY)
+    if bgr_img.ndim == 2:
+        gray = bgr_img
+    else:
+        gray = cv2.cvtColor(bgr_img, cv2.COLOR_BGR2GRAY)
+    h, w = gray.shape[:2]
+    pad_h = (8 - h % 8) % 8
+    pad_w = (8 - w % 8) % 8
     inp = gray.astype(np.float32) / 255.0
+    if pad_h > 0 or pad_w > 0:
+        inp = np.pad(inp, ((0, pad_h), (0, pad_w)), mode="edge")
     tensor = torch.from_numpy(inp).unsqueeze(0).unsqueeze(0).to(device)
     with torch.no_grad():
         pred = torch.sigmoid(model(tensor))
-    mask = pred.squeeze().detach().cpu().numpy()
-    mask = (mask >= threshold).astype(np.uint8) * 255
-    if mask.shape[:2] != gray.shape[:2]:
-        mask = cv2.resize(
-            mask, (gray.shape[1], gray.shape[0]), interpolation=cv2.INTER_NEAREST
-        )
+    mask_prob = pred.detach().cpu().numpy()
+    if mask_prob.ndim == 4:
+        mask_prob = mask_prob[0, 0]
+    elif mask_prob.ndim == 3:
+        mask_prob = mask_prob[0]
+    mask_prob = mask_prob[:h, :w]
+    mask = (mask_prob >= threshold).astype(np.uint8) * 255
+    if mask.shape[:2] != (h, w):
+        mask = cv2.resize(mask, (w, h), interpolation=cv2.INTER_NEAREST)
     return mask
 
 
@@ -192,6 +213,8 @@ def apply_unsharp_mask(
     blend_weight: float = 0.0,
 ) -> np.ndarray:
     """Apply edge-aware unsharp mask to the Y channel in YCrCb space."""
+    if bgr_img.dtype != np.uint8:
+        bgr_img = normalize_to_uint8_bgr(bgr_img)
     weight = float(np.clip(strength, 0.0, 1.0))
     if weight <= 0.0:
         return bgr_img
