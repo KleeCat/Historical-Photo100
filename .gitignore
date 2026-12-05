@@ -1,0 +1,40 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.idea/
+.worktrees/
+/tmp/
+
+# outputs / results
+output/
+outputs/batch/
+result/
+results/
+evaluation_results/
+datasets/
+outputs/
+
+# large model weights
+*.pth
+*.pt
+*.onnx
+*.ckpt
+*.safetensors
+
+# archives
+*.zip
+*.7z
+*.rar
+
+# OS
+Thumbs.db
+.DS_Store
+136152022024_黄一洲 Log7/
+136152022024_黄一洲 Log7/**
+136152022024_黄一洲 Log8/
+136152022024_黄一洲 Log8/**
+.context/opencode.json
+
+# reference docs
+（参考范文定稿）136072019048+张源通+施文灶+毕业论文20230618.docx

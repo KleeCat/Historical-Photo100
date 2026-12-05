@@ -1,0 +1,614 @@
+# Changelog
+
+- 2026-02-27: 毕业论文正文格式与参考文献完善（thesis-sr-system）。
+  - 表格字体修复：所有5个表格单元格设置宋体+TNR、五号(10.5pt)。
+  - Normal 样式补全：widowControl=0, jc=both, kern=2, sz=21, szCs=22。
+  - Body Text 样式添加 firstLineChars=200。
+  - Heading 1/2/3 样式修正：字体改为黑体、移除 color、修正 szCs、spacing 对齐范文。
+  - 参考文献引用补全：21篇文献全部在正文中引用（原仅8篇有引用标注）。
+  - 新增 [21] Restormer (CVPR 2022)，近5年文献达到15篇。
+  - 修正 [20] SinSR 作者信息（WANG Y F, YANG W H）。
+  - 全部21篇文献经 WebSearch 验证真实性。
+  - 修复摘要段落小黑点：将 spacing 从摘要段落移至独立空白段落。
+
+- 2026-02-27: 毕业论文摘要页格式对齐范文（thesis-sr-system）。
+  - 添加"学号+姓名+指导教师"信息行（楷体 12pt 加粗居中）。
+  - 摘要标签"【摘  要】"与正文合并为单段落，首行缩进 200 字符（对标范文）。
+  - 关键词段落同样改为首行缩进 200 字符，标签黑体/内容楷体+TNR。
+  - 摘要和关键词内容字体改为楷体（中文）+ Times New Roman（英文），加粗。
+  - 移除摘要前空白段落，间距直接加到摘要段落上。
+
+- 2026-02-26: 毕业论文封面行距与字体修复（thesis-sr-system）。
+  - 根因定位：docDefaults pPrDefault 含 after=200/line=276 默认段落间距，叠加导致信息行行距过大。
+  - 修复：移除 pPrDefault 中的 spacing，信息行行距恢复与范文一致。
+  - 修复：信息行 rFonts 加 eastAsia=宋体，解决 Word 回退 MS Mincho 问题。
+  - 修复：docGrid type=lines/linePitch=312、compat 对标范文（compatibilityMode=15）。
+  - 安装 claude-scholar 学术写作技能包（ml-paper-writing、results-analysis 等7个技能）。
+
+- 2026-02-26: 毕业论文封面持续修复（thesis-sr-system）。
+  - 校徽+校名顺序对调（圆形校徽在上，校名文字在下）。
+  - 裁掉 school_name.png 左侧嵌入的小金色校徽（x=0~95px）。
+  - CoverInfo 样式新增 space_before=0 / space_after=0，修复信息行被挤到第2页的问题。
+  - 空行段落添加 line=360（1.5倍行距）对标参考范文结构。
+  - H2/H3 间距对标范文（H2: before=7.8pt/after=0，H3: after=0）。
+
+- 2026-02-26: 毕业论文生成系统完成（独立私有仓库 `thesis-sr-system`）。
+  - 基于 Python-docx 搭建论文自动生成框架（config.py + styles.py + generate_thesis.py）。
+  - 完成 5 章正文 + 中英文摘要 + 参考文献 + 致谢，共 21142 字符。
+  - 20 篇 WebSearch 验证参考文献（15 篇近 5 年），GB/T 7714 格式。
+  - 3 张 Mermaid 架构图（系统架构、处理流水线、RRDB 网络结构）。
+  - 三轮格式修复：消除空白页、对齐参考范文字体字号、设置 docDefaults。
+  - 封面修复：校徽+校名分开两张图片，信息行左对齐+首行缩进 2.66cm 对标范文。
+  - 13 次提交，推送至 GitHub 私有仓库 KleeCat/thesis-sr-system。
+
+- 2026-02-26: 毕业论文参考文献整理（`references_gbt7714.md`）。
+  - 逐一验证 17 篇现有文献的标题、作者、年份、期刊/会议、页码。
+  - 新增 4 篇补充文献（老照片修复、扩散模型、图像质量评估、经典超分辨率）。
+  - 总计 20 篇，GB/T 7714 格式，2021-2026 年文献 15 篇。
+
+- 2026-02-25: UI 精致度提升 v2（分支 `feat/ui-refinement-v2`）。
+  - 彩色 Emoji 全部替换为 Lucide 单色线性 SVG 图标（11 个 SVG + icon_helper.py 加载模块）。
+  - 图标支持亮/暗模式自动着色（亮色 #1C1C1E，暗色 #F2F2F7）。
+  - 底部工具栏去容器化：移除白色 card 包裹，加 1px 分割线。
+  - "Save Result" 按钮改为深灰底 + 白字，建立视觉层级。
+  - Toggle Switch 从 52×28 缩小到 44×24，更轻巧。
+  - 非 primary 按钮加 1px 浅灰边框（#E5E5EA），轮廓更干脆。
+  - 卡片内控件间距从 6px 增加到 8px，增加呼吸感。
+
+  - 修复 overlay "Waiting for processing..." 定位问题：改为 viewport 布局自动居中。
+  - 修复 overlay 与 placeholder 文字重叠：初始隐藏 overlay，show/hide 时联动 placeholder 可见性。
+
+- 2026-02-25: Apple 风格 UI 全面优化（分支 `feat/apple-style-ui`，PR #4）。
+  - QSS 全面重写：Apple/macOS 设计语言，12px 大圆角卡片，双层 border 模拟阴影。
+  - 侧栏独立背景色 + 右侧 1px 分割线，与主区域形成层次。
+  - 按钮增加 hover/pressed 状态反馈，统一 8px 圆角。
+  - 滑块精致化：白色 handle 18x18 带 border + hover 高亮，groove 6px。
+  - 进度条加粗到 6px + 圆角。
+  - 输入框/下拉框 focus 状态加绿色边框。
+  - Toggle thumb 加微妙阴影。
+  - 空图像面板加占位图标 + 提示文字。
+  - 工具栏按钮加 emoji 图标前缀。
+  - 侧栏按钮加 emoji 图标，高度统一。
+  - SpinBox 上下箭头按钮区域优化。
+
+- 2026-02-25: PySide6 GUI 迁移 — 模块化重写。
+  - 从 CustomTkinter 迁移到 PySide6，解决 Windows 最小化恢复黑块闪烁问题。
+  - 12 个模块拆分到 `gui_pyside/` 目录：styles, utils, processing, models, metrics, workers, statusbar, sidebar, display, dialogs, main。
+  - QThread + Signal/Slot 替代 threading + queue，自动跨线程调度。
+  - QGraphicsView + QGraphicsScene 替代手动缩放/平移计算，硬件加速渲染。
+  - QSS 统一样式表，保持极简科技风配色。
+  - 新增 `run_gui.py` 启动器，原 CTk 入口文件保留。
+  - 全部功能 1:1 迁移：超分、人脸增强、划痕修复、纹理、批处理、对比模式、指标计算、特征图导出。
+
+- 2026-02-24: UI 美化第五轮 — 极简科技风 (Linear/Vercel 风格)。
+  - 配色重构：去掉蓝色强调色，全局改为绿色唯一强调 + 黑白灰。
+  - 颜色常量全部更新为新调色板（#FAFAFA/#0A0A0A 背景、#171717/#EDEDED 文字等）。
+  - Open Image / Save Result 按钮从蓝色改为灰色次级风格。
+  - Switch 开启态从蓝色改为绿色 #10B981。
+  - 进度条细线化：height 4px + 绿色填充 + 圆角 2px。
+  - 图像面板添加 8px 圆角 + 1px 极简边框。
+  - 工具栏圆角统一为 8px。
+  - 状态栏背景与主背景统一，文字改为次级色。
+  - 侧栏标题区紧凑化，卡片标题保留 bold 但用 #737373 次级色。
+  - 为 9 个操作按钮添加 Tooltip 悬浮提示。
+
+- 2026-02-24: Evaluation continues when LPIPS is unavailable; LPIPS is optional (N/A) while PSNR/SSIM/FID still compute.
+- 2026-02-24: ASAConv analysis script hardening (image read/gray handling, no-grad weight extraction, safe modulation shape).
+
+- 2026-02-24: 代码审查第四轮修复（3 HIGH + 7 MEDIUM + 5 LOW）。
+  - [HIGH-1] `register_feature_hooks` hook 竞态修复：合并两次 `_state_lock` 为单次，先处理 tensor 再持锁检查+append。
+  - [HIGH-2] `upsampler` 引用安全：`enhance()` 期间额外持有 `model_ref` 防止 GC 回收。
+  - [HIGH-3] `register_feature_hooks` 添加 docstring 说明调用者须持有 `_model_lock`。
+  - [MEDIUM] `_state_lock` 一致性修复 5 处：`load_input_image`、`start_next_batch_item`、`save_image` 局部变量、`feature_maps` 导出、`save_result` 快照。
+  - [MEDIUM] `_poll_window_state` 轮询间隔从 50ms 调整为 200ms。
+  - [MEDIUM] `apply_film_grain` 改用 `np.random.default_rng()` 替代全局随机状态。
+  - [LOW] `calculate_metrics` 中 `img_gt` 改为持锁读取。
+  - [LOW] `_update_all_scrollable_frames` 递归超限添加 `logger.debug`。
+  - [LOW] `_safe_float`/`_safe_int` 前添加 PEP 8 空行。
+  - [LOW] `download.py`：异常捕获添加 `OSError`，TOCTOU 修复，无 content-length 日志节流。
+
+- 2026-02-24: `(gui)super-resolution processing.py` 代码审查修复第三轮（2 CRITICAL + 5 HIGH）。
+  - [CRITICAL-1] GFPGAN 默认路径从远程 URL 改为本地 `~/.cache/gfpgan/GFPGANv1.3.pth`，缺失时抛 `FileNotFoundError`，消除供应链攻击风险。
+  - [CRITICAL-2] `run_meta` 日志中 `input_path`、`run_dir`、`output_path`、`gt_path`、`scratch_model`、`model_path`、`gfpgan_model_path`、`output_snapshot` 全部改为 `os.path.basename()`，不再泄露完整文件系统路径和用户名。
+  - [HIGH-4] `on_close` 中 `after_cancel` 异常从裸 `except Exception` 收窄为 `except (TclError, ValueError)`。
+  - [HIGH-5] `_force_ctk_redraw` 中 2 处 f-string 日志改为 lazy `%s`/`%.1f` 格式化，避免日志级别过滤时的无效字符串格式化开销。
+  - [HIGH-6] `_update_all_scrollable_frames` 内部 `update_widget` 递归添加 `_depth` 参数，超过 20 层自动终止，防止异常深层嵌套导致 `RecursionError`。
+
+- 2026-02-24: `(gui)super-resolution processing.py` 代码审查修复第二轮（13 MEDIUM + 4 LOW）。
+  - [MEDIUM] `clean_state_dict` 改用字典推导式；`save_image` ext 白名单改 `frozenset`。
+  - [MEDIUM] `tkinter` 导入从 `ToolTip._show` 延迟导入移到文件顶部。
+  - [MEDIUM] 18 个公共函数添加 docstring。
+  - [MEDIUM] 9 处超长函数签名拆分为多行（PEP 8 行宽）。
+  - [MEDIUM] 补充类型标注：`_get_dpi_scale`、`_assign_image_to_label`、`_stage_face_enhance`。
+  - [LOW] `_cancel_after_job` 简化逻辑 + except 收窄为 `TclError/ValueError` + 调用方适配。
+  - [LOW] `show_image_preview` 的 `on_save` 签名修正为 `Callable[[Any], None]`。
+
+- 2026-02-24: `(gui)super-resolution processing.py` UI 第四轮优化（专业配色方案 + 布局调整）。
+  - 全局配色重构：新增 `UI_COLOR_BG`(#F5F7FA)、`UI_COLOR_SECONDARY_BG/HOVER/TEXT`、`UI_COLOR_TEXT_PRIMARY/MUTED`、`UI_COLOR_IMAGE_BG`、`UI_COLOR_SWITCH_OFF/ON` 等语义化常量。
+  - 核心按钮色：`UI_COLOR_PRIMARY` 从 #2CC985 改为 #10B981（翠绿），`UI_COLOR_BLUE` 从 #3B8ED0 改为 #1677FF（科技蓝）。
+  - 次级按钮：去掉 border_width=2 描边，改为 `UI_COLOR_SECONDARY_BG`(#F3F4F6) 浅灰填充 + `UI_COLOR_SECONDARY_TEXT`(#4B5563) 深灰文字。
+  - Switch：关闭态 `button_color=#D1D5DB`，开启态 `progress_color=#1677FF`。
+  - 图像容器底色改为 `UI_COLOR_IMAGE_BG`(#E5E7EB)；占位/文件名文字改为 `UI_COLOR_TEXT_MUTED`。
+  - 指标区从底部工具栏移回左侧栏 Results 卡片；Compare 开关也移入 Results 卡片。
+  - 底部工具栏简化为 4 列等距：Comparison | Features | Open Folder | Save Result。
+  - Results 卡片紧凑化：去掉 "Resolution" 标题，In/Out 单行左右分布，PSNR/SSIM 单行左右分布。
+  - `update_resolution_labels` 适配新格式（侧栏用 "In:/Out:"，图像下方保留 "Input:/Output:"）。
+  - Cancel 按钮动态样式适配新次级按钮风格。
+  - 清理废弃方法：`_add_section_header`、`get_output_dir_label_text`、`lbl_resolution_title`。
+
+- 2026-02-24: `(gui)super-resolution processing.py` 代码审查修复（2 CRITICAL + 10 HIGH）。
+  - [CRITICAL-1] `detect_faces` 返回类型签名从错误的 `List[Tuple]` 修正为 `bool`。
+  - [CRITICAL-2] 环境变量解析添加 `_safe_float`/`_safe_int` 防护，避免非法值导致启动崩溃。
+  - [HIGH-2/3] `save_config`/`load_config` 静默吞掉异常改为 `logger.warning`。
+  - [HIGH-4] `load_scratch_model` 的 `torch.load` 异常添加日志。
+  - [HIGH-5] `blend_with_lr` 中 phase correlation 异常添加 `logger.debug`。
+  - [HIGH-8] `start_processing` 移除多余的 `return True`。
+  - [HIGH-9] `_update_all_scrollable_frames` 中 `except Exception` 收窄为 `except TclError`。
+  - [HIGH-10] `on_complete` 回调类型签名修正为 `Callable[[bool, bool, Optional[str]], None]`。
+  - 补充类型标注：`process_image`、`_stage_blend_and_texture`、`report_progress`。
+  - `show_image_ctk` 异常添加日志。
+
+- 2026-02-24: `(gui)super-resolution processing.py` UI 第三轮优化（6 项视觉打磨）。
+  - 侧栏卡片化：`_make_card` 方法创建白色圆角卡片（border + corner_radius=8），替代旧的分割线 section header。
+  - 输出路径：`lbl_output_dir` 替换为只读 `CTkEntry` + 📁 按钮，`set_default_output_dir` 适配新组件。
+  - 输出占位文字：`lbl_img_out` 加引导文案 + 浅灰色，与输入区对称。
+  - 分析工具组：Comparison/Features/Compare 外围加 `_analysis_group` 浅底色框。
+  - Save Result 从绿色改为蓝色（`UI_COLOR_BLUE`），绿色独家保留给 Start Restoration。
+  - Switch 增加 `progress_color` 和 `button_color` 参数，提升开/关对比度。
+  - 新增常量：`UI_COLOR_CARD_BG`、`UI_COLOR_CARD_BORDER`、`UI_COLOR_BLUE`、`UI_COLOR_BLUE_HOVER`。
+  - 清理：移除 `_add_section_header`、`get_output_dir_label_text` 等废弃方法。
+
+- 2026-02-24: `(gui)super-resolution processing.py` 布局重构 — Results 区移至右侧工具栏。
+  - 左侧侧边栏从 CTkScrollableFrame 改为普通 CTkFrame（不再需要滚动）。
+  - 左侧仅保留 Input + Settings + Actions 三个 section。
+  - 新增右侧 results_toolbar（图像下方横向工具栏），包含：
+    - 左侧：Resolution + PSNR/SSIM 指标（双列紧凑布局）
+    - 中间：Open Folder / Comparison / Features / Save Result 四个按钮横排
+    - 右侧：Compare 开关 + 分割滑块
+  - 按钮文案精简（Open Last Run Folder → Open Folder 等）适配横向空间。
+
+- 2026-02-24: `(gui)super-resolution processing.py` GUI 界面优化（6 项视觉改进）。
+  - 统一色彩体系：删除 INFO/WARNING 色，仅保留 PRIMARY（绿色 CTA）和 DANGER（红色 Cancel），其余按钮改为 outline 样式。
+  - 逻辑分组：侧边栏新增 Input/Settings/Actions/Results 四个 section 标题 + 分割线。
+  - 按钮统一：次要按钮统一 height=36 + outline 样式 + sticky="ew" 对齐。
+  - 输出路径：去掉 wraplength 折行，改为单行省略 + ToolTip 悬停显示完整路径。
+  - 图像占位区：输入区引导文案改为 "Click 'Open Image' to load or drag image here"。
+  - PSNR/SSIM 指标：字号从 15 加大到 18 + bold，便于查看。
+  - 新增 ToolTip 辅助类和 `_add_section_header` 辅助方法。
+
+- 2026-02-23: `download.py` 第二轮代码审查修复（1 HIGH + 3 MEDIUM）。
+  - [HIGH] 下载改用 `.tmp` 临时文件 + `os.replace` 原子重命名，捕获 `KeyboardInterrupt` 避免留下损坏文件。
+  - [MEDIUM] `CHUNK_SIZE` 添加 `int` 类型标注；新增 `PROGRESS_STEP` 常量，进度日志改为每 10% 输出一次。
+  - [MEDIUM] `__main__` 块改用 `argparse` 接受 `--url` 和 `--output` 参数，移除硬编码 URL。
+
+- 2026-02-23: `download.py` Python 代码审查全面修复（3 CRITICAL + 3 HIGH + 3 MEDIUM + 1 LOW）。
+  - [CRITICAL] 修复除零风险：`Content-Length` 为 0 时不再触发 `ZeroDivisionError`。
+  - [CRITICAL] 移除硬编码绝对路径，改为脚本目录相对路径。
+  - [CRITICAL] URL 从 HTTP 升级为 HTTPS，防止中间人攻击。
+  - [HIGH] 添加完整类型提示（`url: str, filename: str -> None`）。
+  - [HIGH] 添加 `requests.RequestException` 错误处理 + 不完整文件清理。
+  - [HIGH] 添加 `timeout=(10, 30)` 防止永久挂起；添加 `if __name__ == "__main__"` 保护。
+  - [MEDIUM] `print()` 替换为 `logging`；docstring 补全参数说明；`8192` 提取为 `CHUNK_SIZE` 常量。
+  - [LOW] 进度输出改为按百分比去重，避免大文件产生数万行输出。
+
+- 2026-02-23: `(model) super-resolution processing.py` 全面代码审查修复（2 CRITICAL + 7 HIGH + 5 MEDIUM）。
+  - [CRITICAL] 移除无意义的裸 `except:` 块，改为 `(RuntimeError, OSError, ValueError, EOFError)` 精确捕获。
+  - [CRITICAL] 移除未使用的导入（requests, ToTensor, ToPILImage, Image, numpy 新增）。
+  - [HIGH] `download_pretrained_model` / `esrgan_super_resolution` 添加完整类型提示和 docstring。
+  - [HIGH] `scale_factor` 参数实际生效，修复硬编码 `* 4`；提取 `DEFAULT_SCALE_FACTOR` 常量。
+  - [HIGH] `RRDBNet` 从函数内部提升到模块级别，添加类型提示、docstring、`_make_layer` 改为 `@staticmethod`。
+  - [HIGH] `download_pretrained_model` 添加 `.tmp` 中间文件下载 + 异常处理 + 失败清理。
+  - [HIGH] 添加 `if __name__ == "__main__"` 保护和 `argparse` 命令行参数。
+  - [HIGH] 添加 `SUPPORTED_EXTENSIONS` frozenset 过滤非图像文件。
+  - [MEDIUM] 全部 `print()` 替换为 `logging` 模块；导入顺序按 PEP 8 分组；`super()` 简化；`cv2.imwrite` 返回值检查。
+
+- 2026-02-23: `super-resolution processing.py` 代码审查后续修复（3 MEDIUM + 3 LOW）。
+  - [MEDIUM] `load_scratch_model` 异常捕获从 `Exception` 收窄为 `(RuntimeError, OSError, ValueError, EOFError)`。
+  - [MEDIUM] 移除 `output.astype(np.float32)` 多余中间转换，直接 `np.clip`。
+  - [MEDIUM] `predict_scratch_mask` 的 `model` 参数类型修正为 `Optional[ScratchUNet]`。
+  - [LOW] `IMAGE_EXTENSIONS` 添加 `.webp` 格式支持。
+  - [LOW] `cv2.imread` 后添加 `dtype != np.uint8` 运行时检查和显式转换，替代不安全的 `cast`。
+  - [LOW] 移除未使用的 `cast` import。
+
+- 2026-02-23: `super-resolution processing.py` 全面代码审查修复（2 CRITICAL + 7 HIGH + 13 MEDIUM）。
+  - [CRITICAL] `torch.load` 添加 `weights_only=True` 防止不安全反序列化。
+  - [CRITICAL] `exit(1)` 改为 `sys.exit(1)`。
+  - [HIGH] 8 个公共函数/方法添加完整类型提示。
+  - [HIGH] `esrgan_super_resolution` 补全 docstring（缺失 4 个参数说明）。
+  - [HIGH] GFPGAN 初始化异常收窄为 `(RuntimeError, OSError, ImportError)`。
+  - [HIGH] 图像处理循环异常收窄为 `(cv2.error, RuntimeError, ValueError, OSError)`。
+  - [HIGH] `IMAGE_EXTENSIONS` 提升为模块级 `frozenset` 常量。
+  - [MEDIUM] 全部 `print()` 替换为 `logging` 模块。
+  - [MEDIUM] `clean_state_dict`/`get_image_paths` 改为推导式写法。
+  - [MEDIUM] `load_state_dict(strict=False)` 添加缺失/多余键日志。
+  - [MEDIUM] 环境变量解析添加 `_safe_float_env`/`_safe_int_env` 容错。
+  - [MEDIUM] `get_image_paths` 返回排序结果。
+  - [MEDIUM] `ConvBlock`/`ScratchUNet` 添加类级 docstring。
+  - [MEDIUM] `predict_scratch_mask` resize 后显式 `astype(np.uint8)`。
+  - [MEDIUM] `__main__` 块重构：去除重复导入，改用 `__import__` 检查。
+
+- 2026-02-23: 建议性问题修复 `(gui)super-resolution processing_server.py`（#16-#19）。
+  - [#16] 为 7 个核心方法添加 docstring（setup_ui, render_zoomed_image, report_progress, _load_sd_pipeline, _apply_sd_pipeline, auto_tune_parameters, process_image 等）。
+  - [#17] `setup_ui` 拆分为 `_setup_sidebar`/`_setup_display_area`/`_setup_status_bar` 三个子方法。
+  - [#18] `process_image` 拆分为 `_run_restoration_pipeline`/`_schedule_post_processing_ui`/`_finalize_processing`。
+  - [#19] GFPGANer 实例缓存：添加 `get_face_enhancer` 方法，避免每次处理重复导入和实例化。
+
+- 2026-02-23: 第二轮代码审查修复 `(gui)super-resolution processing_server.py`（1 CRITICAL + 7 HIGH + 12 MEDIUM）。
+  - [CRITICAL] `__init__` 中添加 `_model_lock`/`_state_lock` 定义（之前引用但未初始化，运行时必崩）。
+  - [HIGH] `blend_images` 返回类型改为 `Optional[np.ndarray]`。
+  - [HIGH] `build_compare_image` 参数类型改为 `Optional[np.ndarray]`。
+  - [HIGH] `_apply_sd_pipeline` 补全 4 个缺失参数类型标注。
+  - [HIGH] 所有 `event` 参数类型从 `object` 改为 `tk.Event`（7 处）。
+  - [HIGH] `label_widget`/`on_save`/metric labels 参数类型从 `object` 改为具体类型。
+  - [HIGH] pipeline 返回类型从 `object` 改为 `Any`/`Optional[Any]`。
+  - [HIGH] `get_texture_pipeline`/`get_color_pipeline` 添加 `_model_lock` 线程安全保护。
+  - [MEDIUM] `read_image` 添加单通道和异常通道数处理。
+  - [MEDIUM] `save_image` 扩展名检查从 list 改为 set。
+  - [MEDIUM] `load_model`/`process_image` 中 lambda 异常捕获改为预先转字符串。
+  - [MEDIUM] `make_comparison_images`/`estimate_image_metrics`/`save_feature_grids`/`calculate_view_window` 返回类型精确化。
+  - [MEDIUM] `clean_state_dict` 改为字典推导式。
+  - 添加 `import tkinter as tk` 和扩展 typing 导入。
+
+- 2026-02-23: Thread safety and code review fixes for `(gui)super-resolution processing_server.py`.
+  - [CRITICAL] Added `_state_lock` to protect `is_processing`, `img_input`, `img_output` shared state across threads.
+  - [CRITICAL] Added `_model_lock` with non-blocking acquire to prevent concurrent `load_model` calls.
+  - [CRITICAL] `torch.load` added `weights_only=True` to prevent unsafe deserialization.
+  - [CRITICAL] `read_image` added `None` check after `cv2.imdecode` to prevent NoneType crash.
+  - [CRITICAL] Environment variable parsing protected with `_safe_float`/`_safe_int` helpers.
+  - [HIGH] `load_model` GUI operations moved to main thread via `self.after()`.
+  - [HIGH] `suppress_stderr` narrowed exception catch to `AttributeError, io.UnsupportedOperation`.
+  - [HIGH] Silently swallowed exceptions replaced with `logger` calls (config load/save, scratch model, etc.).
+  - [HIGH] Extracted `_load_sd_pipeline` and `_apply_sd_pipeline` shared helpers, eliminating ~80 lines of duplicate code.
+  - [HIGH] Added comprehensive type hints to all 88+ functions and methods.
+  - [HIGH] Replaced all `print()` with `logging` module calls.
+  - [MEDIUM] Extracted 13 magic numbers as named constants.
+  - [MEDIUM] Fixed import order (moved `threading` to stdlib section).
+  - [MEDIUM] Fixed single-line if statements to PEP 8 style.
+  - [MEDIUM] Extracted GFPGAN model URL as constant.
+  - [MEDIUM] Improved `__main__` exception handling with `logger.exception` + `raise`.
+  - [MEDIUM] Added `logging.basicConfig` in `__main__` entry point.
+
+- 2026-02-23: Fixed mismatched type hints in `(gui)super-resolution processing.py` (6 items).
+  - Updated return/parameter annotations for `show_image_file_ctk`, `get_texture_pipeline`, `_stage_face_enhance`, `set_metric_labels`, `start_run_record`, `write_run_log`.
+
+- 2026-02-23: Added comprehensive type hints to `(gui)super-resolution processing.py` (100+ functions and methods).
+  - Added type hints to 8 module-level functions: `clean_state_dict`, `load_scratch_model`, `predict_scratch_mask`, `apply_scratch_repair`, `clamp_value`, `make_comparison_images`, `tensor_to_grid_image`, `save_feature_grids`.
+  - Added type hints to 100+ ModernApp class methods covering all public and private methods.
+  - Used `typing` module annotations: `Optional`, `List`, `Tuple`, `Dict`, `Any`, `Callable` for complex types.
+  - All parameter types and return types now explicitly annotated for better IDE support and type checking.
+
+- 2026-02-23: Python code review fixes for `(gui)super-resolution processing.py` (6 issues: 2 CRITICAL + 4 HIGH).
+  - [CRITICAL] Added `weights_only=True` to `torch.load` in `load_scratch_model()` to prevent arbitrary code execution via pickle.
+  - [CRITICAL] Added `os.path.realpath` + `os.path.isdir` validation in `open_last_run_folder()` to prevent path traversal.
+  - [HIGH] Fixed `img_output`/`img_gt` unlocked reads in `process_image()` finally block: snapshot under `_state_lock` before use.
+  - [HIGH] Protected `self.img_gt` write in `load_gt_image()` with `_state_lock`.
+  - [HIGH] Protected `self.upsampler.tile` modification with `_model_lock`; take local `upsampler_ref` for `enhance()` call.
+  - [HIGH] Protected `self.feature_maps` across threads: locked append in hook callback, locked reset in `register_feature_hooks`, snapshot in `export_feature_maps` and `apply_success_controls_state`.
+
+- 2026-02-22: Comprehensive code optimization for `(gui)super-resolution processing.py` (~185 lines net reduction).
+  - Deleted ~150 lines of Win32 drag-and-drop dead code (`_setup_win32_drop`, `on_drop_files`, `_load_dropped_file`).
+  - Extracted `_get_dpi_scale` and `_assign_image_to_label` helpers; refactored `render_zoomed_image`, `show_image_file_ctk`, `show_image_ctk`.
+  - Merged `_recreate_output_label` / `_recreate_input_label` into unified `_recreate_label(target)`.
+  - Split `process_image` into `_stage_scratch_repair`, `_stage_face_enhance`, `_stage_blend_and_texture`.
+  - Fixed `set_stage` calls for texture (0.88) and finalize (0.95) progress inside `_stage_blend_and_texture`.
+  - Cached `CascadeClassifier` as `self._face_cascade` in `detect_faces`.
+  - Merged 3 identical early-return branches in `calculate_metrics` into one condition.
+  - Moved `AppearanceModeTracker` import to file top; removed duplicate inside `_force_ctk_redraw`.
+  - Changed `_log_output_render`, `show_output_overlay`, `hide_output_overlay` from `logger.info` to `logger.debug`.
+  - Fixed Save Comparison / Export Features output dirs to include image name + timestamp.
+
+- 2026-02-22: Code review optimization for window minimize/restore mechanism in `(gui)super-resolution processing.py`.
+  - Removed redundant `import time` in `_force_ctk_redraw` (already imported at file top).
+  - Reduced `_update_all_scrollable_frames` call count from 3 (immediate + post-layout + 50ms delay) to 2 (immediate + 50ms delay).
+  - Enhanced `_apply_appearance_mode` compatibility: added `hasattr` check and fallback handling to prevent future CTk API breakage.
+  - Explicit `bbox("all")` null check: only update `scrollregion` when bbox is not `None`.
+  - Cleaned up temporary files: deleted `BEST_PRACTICES.md`, `DEVELOPER_GUIDE.md`, `TEST_REPORT_TEMPLATE.md`, `test_window_restore.py`, `nul`, `bash.exe.stackdump`.
+  - Git history cleanup: reset 3 unpushed commits (back to `origin/main`), kept optimized working tree code.
+
+- 2026-02-21: Optimized window minimize/restore mechanism with complete CTkScrollableFrame redraw solution in `(gui)super-resolution processing.py`.
+  - Replaced three-layer `_refresh_idle1/2/sidebar` idle chain with single `_force_ctk_redraw()` method.
+  - New `_update_all_scrollable_frames()` recursively updates all CTkScrollableFrame Canvas background colors and scrollregions.
+  - Three-layer update mechanism: immediate update → post-layout update → delayed 50ms update.
+  - Replaced `self.update()` with `self.update_idletasks()` to avoid UI blocking.
+  - Added performance monitoring (logs warnings if execution > 100ms).
+  - Root cause: CTkScrollableFrame's `_set_appearance_mode()` only updates Canvas bg, not scrollregion; nested controls not redrawn on minimize/restore.
+  - Solution: Direct `AppearanceModeTracker.update_callbacks()` + recursive Canvas/scrollregion refresh + multi-pass update strategy.
+  - Commit: c3fc818.
+
+- 2026-02-21: Fixed CTkLabel canvas rendering artifacts across all dynamic labels in `(gui)super-resolution processing.py`.
+  - Added `fg_color` matching parent frame to all dynamic CTkLabels (status_label, overlay_label, metrics labels, slider labels, etc.).
+  - Replaced `configure(text=...)` with `StringVar` + `textvariable` for `lbl_psnr_out` and `lbl_ssim_out` to eliminate canvas residue on text change.
+  - User visual verification confirmed fix.
+
+- 2026-02-21: Fixed CTkLabel canvas rendering artifacts in `(gui)super-resolution processing.py`.
+  - Root cause: CTkLabel uses internal canvas with transparent background by default; when text shrinks, old pixels are not cleared, causing visual residue.
+  - Symptoms: "Done (x4)" showed partial "output" residue; overlay "Start restoration" displayed as "art restorati" (clipped on both ends).
+  - Solution: Added `fg_color` matching parent frame to both `status_label` and `output_overlay_label`, ensuring canvas background is opaque and clears old pixels on each redraw.
+  - User visual verification confirmed fix.
+
+- 2026-02-20: Fixed minimize/restore ghosting in `(gui)super-resolution processing.py`.
+  - Root cause isolated via systematic test scripts: CTkButton's internal CTkCanvas fails to redraw after Windows window restore.
+  - Pure tkinter widgets have no issue; ghosting is specific to CustomTkinter's Canvas-based rendering on Windows.
+  - Solution: poll `self.state()` every 50ms; on `iconic→normal` transition, chain three `after_idle` calls to wait for Tk event queue to fully drain, then toggle `wm_attributes('-alpha', 0.99→1.0)` to force DWM recomposition.
+  - All previous approaches failed: grid_remove/grid, pack_forget/pack, fake resize, InvalidateRect, RedrawWindow, WM_PAINT, _draw(), configure(text), appearance mode toggle, alpha without idle chain.
+  - User visual verification confirmed fix; changes committed.
+
+- 2026-02-18: Fixed persistent sidebar ghosting and title clipping in `(gui)super-resolution processing.py`.
+  - Stabilized sidebar metric block layout to reduce geometry jitter (`metrics_frame` grid consistency + reserved hint row height).
+  - Replaced transient hint visibility geometry toggles with text-only updates for `lbl_gt_hint` to avoid frequent relayout during metric refresh.
+  - Migrated sidebar container to an outer fixed frame + inner `CTkScrollableFrame` to prevent overflow repaint artifacts under high-DPI or constrained vertical space.
+  - Adjusted sidebar width allocation so `Super Resolution` title renders fully after introducing scrollable container.
+  - User visual verification confirmed the sidebar ghosting issue is resolved; changes were committed and pushed as `09fbd40` on `origin/main`.
+  - Updated `.context/CURRENT_TASK.md` and `.context/CHANGELOG.md` to keep project memory in sync.
+
+- 2026-02-15: Executed repository history sanitization workflow for leaked key cleanup.
+  - Ran local history rewrite with `python -m git_filter_repo --replace-text` to redact leaked key fragments from all commits.
+  - Verified cleanup with history scans (`git log -S <fragment>`) and working-tree scans (no plaintext key matches).
+  - Restored remote and pushed rewritten lineage to `origin/sanitized-main`.
+  - Completed remote branch migration without force-pushing `main`: switched default branch to `sanitized-main`, deleted old `main`, recreated new `main` from sanitized lineage, then switched default back to `main`.
+  - Remote verification: both `refs/heads/main` and `refs/heads/sanitized-main` point to `e9d3531`; old leaked commit `a7e38dc` is no longer referenced by remote heads.
+
+- 2026-02-15: Security sanitization pass for credential exposure cleanup.
+  - Replaced `opencode subagent configuration.txt` raw transcript with a fully sanitized document (placeholders only; no plaintext secrets or local identifiers).
+  - Updated `setup_fucheers_env.bat` to avoid echoing entered API key (`[REDACTED]` shown instead).
+  - Ran working-tree secret checks (`git grep` / targeted pattern scan) and confirmed no plaintext leaked key remains in current files.
+  - Detected leaked key fragment still present in pushed history (`a7e38dc`), requiring history rewrite + remote coordination.
+
+- 2026-02-15: Final convergence pass for residual one-frame sidebar ghost flash on single-image completion in `(gui)super-resolution processing.py`.
+  - `_render_output_frame_once` now sets `_rendering_in_progress` for the entire render transaction, reducing configure-driven re-entrant repaint noise during completion.
+  - Completion scheduling adjusted for single runs:
+    - final output repaint kept as `render_output_after_completion` (memory-first), now at `60ms`;
+    - sidebar/status/button updates moved to a delayed callback (`190ms`) so controls do not redraw in the same window as image repaint.
+  - `apply_finalize_ui_state` now keeps immediate run-button/action updates for batch/error paths, while single-image success path is post-render consolidated.
+  - Validation: `python -m py_compile "(gui)super-resolution processing.py"` passed.
+
+- 2026-02-15: Additional convergence pass to further eliminate completion-time sidebar ghosting in `(gui)super-resolution processing.py`.
+  - `update_action_buttons` now caches `(cancel_state, batch_state)` and skips redundant `configure` calls when state is unchanged.
+  - Added `render_output_after_completion(path, run_id)`:
+    - tries `_render_output_frame_once` (memory path) first,
+    - falls back to `render_output_from_file` only when needed.
+  - `render_output_from_file` no longer performs main-thread `read_image` and no longer chains into multi-pass success refresh; it now commits UI updates directly (or single-pass fallback).
+  - `process_image` completion flow simplified:
+    - removed separate success-time button callback,
+    - unified success UI state updates inside finalize callback,
+    - explicitly cancels pending success-render jobs before scheduling final completion render.
+  - Validation: `python -m py_compile "(gui)super-resolution processing.py"` passed.
+
+- 2026-02-15: Follow-up fix for transient sidebar button ghosting after processing completion in `(gui)super-resolution processing.py`.
+  - Consolidated multiple completion-time `0ms` `_after_for_run` callbacks into fewer grouped UI updates in `process_image` success/finalize paths.
+  - Removed immediate success multi-pass repaint trigger from the success path; completion now relies on a single delayed disk-back repaint (`80ms`).
+  - Removed `self.lbl_img_out.update_idletasks()` from `_render_output_frame_once` to reduce whole-window repaint pressure during completion.
+  - Throttled UI dispatch loop burst size in `_drain_ui_queue` (`256 -> 64`) to avoid one-tick callback floods on completion.
+  - Removed single-image completion modal (`messagebox.showinfo`) to avoid focus/modal-triggered global repaint spikes.
+  - Validation: `python -m py_compile "(gui)super-resolution processing.py"` passed.
+
+- 2026-02-15: Targeted ghosting/trailing fix pass for `(gui)super-resolution processing.py`.
+  - Reduced color-fringe ghosting in post-processing:
+    - `apply_unsharp_mask` now sharpens luminance only (Y channel), instead of sharpening all BGR channels equally.
+    - `blend_with_lr` now performs phase-correlation shift checks, applies LR alignment when reliable, and skips LR blending when shift/response indicates unstable registration.
+    - LR blend gate tightened (`gated_weight` cap reduced to `0.05`, fallback blend cap reduced to `0.04`).
+  - Reduced compare-preview false double edges:
+    - `build_compare_image` upscale for preview switched to `INTER_LINEAR`.
+    - Added `2~4px` feather band around split boundary to avoid hard seam artifacts.
+  - Reduced UI repaint trailing on resize/overlay:
+    - `render_main_images_stable` and `on_display_resize` now use a single debounced render job plus resize sequence guard.
+    - Added cancellable overlay animation job (`overlay_animation_job`) and cancellable success render retry jobs (`success_render_jobs`).
+    - `refresh_output_after_success` retries reduced from `0/60/150/280ms` to `0ms + 100ms` (and one extra `220ms` retry only if first render fails).
+  - Validation: `python -m py_compile "(gui)super-resolution processing.py"` passed.
+
+- 2026-02-14: Additional minimal-intrusion tuning pass for unresolved ghosting + perceived incomplete fit display in `(gui)super-resolution processing.py`.
+  - `suppress_edge_ringing` tuned further to reduce dehalo-induced double edges:
+    - `halo_mask` normalization: `overshoot / 22.0 -> overshoot / 35.0`.
+    - mask blur widened: `sigma 0.9 -> 2.0`.
+    - bilateral params: `d=5,sigmaColor=24,sigmaSpace=20 -> d=5,sigmaColor=12,sigmaSpace=20`.
+  - `process_image` no-blend/no-texture branch dehalo strength reduced again:
+    - `suppress_edge_ringing(..., strength=0.42) -> strength=0.25`.
+  - `render_zoomed_image` fit branch composition simplified without layout changes:
+    - removed in-image background compositing block (no baked letterbox bars),
+    - render now uses the true scaled image directly; panel background handles remaining space.
+  - Validation: `python -m py_compile "(gui)super-resolution processing.py"` passed; basedpyright still reports pre-existing repository-wide typing issues unrelated to this pass.
+
+- 2026-02-14: Continued targeted fix pass for persistent ghosting + incomplete GUI display in `(gui)super-resolution processing.py`.
+  - `apply_unsharp_mask`: switched from uniform unsharp to edge-aware detail gating to reduce halo amplification on strong edges.
+  - `blend_with_lr`: tightened blend aggressiveness (`gated_weight` cap reduced to 0.08), stricter edge-ratio early return, stronger flat-region gate falloff.
+  - `process_image`: texture stage now explicitly guarded by `TEXTURE_ENABLED and TEXTURE_MODEL_ID`; `UserCancelledError` is re-raised instead of swallowed inside texture try/except.
+  - `render_main_images_stable`: added late retry render (`after(350, ...)`) for first-load geometry stabilization.
+  - `_get_image_display_size`: improved geometry fallback with `update_idletasks` + req-size recovery when early widget sizes are unstable.
+  - `_recreate_output_label` / `_recreate_input_label`: added delayed re-render after label recreation to reduce partial/blank frames.
+  - Verified syntax with `python -m py_compile "(gui)super-resolution processing.py"`.
+  - Follow-up patch after user reported both issues still present:
+    - Added `suppress_edge_ringing(sr_bgr, lr_bgr, strength)` before blend stage to suppress SR edge overshoot halos with local bilateral smoothing.
+    - Guarded `on_zoom` / `on_pan_start` / `on_pan_move` during processing to prevent stale zoom/crop state from leaking into completion render.
+    - Success path now schedules `reset_view_state()` before `refresh_output_after_success(...)` for deterministic full-fit display.
+    - `render_main_images` now hides output overlay whenever `img_out` exists (instead of depending on `is_processing` timing).
+    - Re-validated with `python -m py_compile "(gui)super-resolution processing.py"`; LSP diagnostics clean at check time.
+  - Follow-up patch after user still reported both issues:
+    - Strengthened `suppress_edge_ringing` parameters (more sensitive halo mask + stronger bilateral smoothing).
+    - Added second de-halo pass before finalize stage to catch residual/reintroduced ringing.
+    - In blend stage, when `natural_blend<=0` and `texture_boost<=0`, route through stronger de-halo-only path.
+    - Updated display layout row weights (`display_frame` image row no longer over-expands vertically) and added `sync_panel_height_for_fit(...)` to align panel height with image aspect in fit mode.
+    - Re-validated with `python -m py_compile "(gui)super-resolution processing.py"`.
+  - Layout regression rollback after user reported broken UI:
+    - Restored `display_frame` image row layout (`grid_rowconfigure(2, weight=1)`), removed the extra expandable blank row.
+    - Removed `sync_panel_height_for_fit(...)` and its render-time call path that forced panel height adjustments.
+    - Verified with `python -m py_compile "(gui)super-resolution processing.py"`.
+  - Follow-up patch after user confirmed layout recovery but both core issues remained:
+    - `render_zoomed_image` fit mode now renders a centered full image over a softly blurred background fill (no panel layout change) to avoid gray-band "incomplete" perception.
+    - Added interpolation selection by scaling direction in display path (`INTER_AREA` for downscale, `INTER_CUBIC` for upscale).
+    - Refined `suppress_edge_ringing` to use edge-focused halo masking and less aggressive bilateral parameters (`d=7, sigmaColor=40, sigmaSpace=30`).
+    - Reduced dehalo strengths in blend stage (`0.78` for no-blend path; `0.62/0.50` for normal path).
+    - Second dehalo pass now runs only when texture stage actually ran, with reduced strength (`0.16`).
+    - When both `natural_blend` and `texture_boost` are zero, cap `film_grain` to `0.02`.
+    - Re-validated with `python -m py_compile "(gui)super-resolution processing.py"`; LSP diagnostics clean at check time.
+
+- 2026-02-12: Added comparative paper-style Chinese analysis document for GUI variants.
+  - Compared `(gui)super-resolution processing.py` vs `(gui)super-resolution processing_server.py` across architecture, concurrency, rendering robustness, batch workflow, logging, and traceability.
+  - Generated deliverable: `generated_documents/gui_super_resolution_comparative_study_cn_1770886461751.docx`.
+
+- 2026-02-10: Fixed `actual_widget` identity check bug in `render_zoomed_image`, `show_image_file_ctk`, `show_image_ctk`.
+  - After `_set_label_image` may recreate a label widget, the old `label_widget` reference becomes stale. The condition `label_widget is not self.lbl_img_in` would incorrectly evaluate to True when the input label was recreated, causing the wrong panel to be lifted.
+  - Fix: capture `is_output_panel = (label_widget is self.lbl_img_out)` before calling `_set_label_image`, then use `self.lbl_img_out if is_output_panel else self.lbl_img_in` to get the current reference.
+- 2026-02-10: Fixed batch output panel showing stale previous result when advancing to next image.
+  - `start_next_batch_item` now sets `self.img_output = None` and clears `lbl_filename_out` unconditionally when loading the next input.
+  - `start_processing` now shows "Processing" overlay for both single and batch modes (removed batch-specific `hide_output_overlay` branch).
+- 2026-02-10: Optimization pass (4 items):
+  - **Scratch repair thread safety**: `process_image` now copies `self.img_input` into local `input_img` under `_state_lock`; all pipeline stages use the local copy, never mutating the shared reference.
+  - **gfpgan import**: moved `from gfpgan import GFPGANer` to file-level `try/except`; `process_image` checks `GFPGANer is None` instead of re-importing each run.
+  - **render_main_images clear paths**: replaced `configure(image="")` with `_recreate_input_label()` / `_recreate_output_label()` to avoid pyimageX stale reference errors.
+  - **Unified `_state_lock`**: added lock-guarded snapshots in `render_main_images`, `_render_output_frame_once`, `calculate_metrics`, `save_comparison`, and `start_next_batch_item` to prevent reading partially-written `img_input`/`img_output` from the worker thread.
+- 2026-02-09: Hardened single-image output rendering across consecutive runs in `(gui)super-resolution processing.py`.
+  - Added run-scoped UI callback guard: `_current_run_id` + `_after_for_run(...)` to skip stale delayed callbacks from prior runs.
+  - Updated success render flow to be run-aware: `refresh_output_after_success(run_id)` and `render_output_from_file(path, run_id)`.
+  - Made progress/status/overlay and post-success callbacks run-aware via `report_progress(..., run_id=...)`.
+  - Added persistent CTk image references (`_output_ctk_image`, `_input_ctk_image`) to reduce intermittent image GC/lifecycle blanking.
+  - Added structured render diagnostics logs (`_log_output_render`) including run id, phase, image shape/dtype, panel size, overlay mapped state, compare flags.
+  - Added overlay show/hide logs and moved completion dialog scheduling behind run guard.
+  - Syntax-validated with `python -m py_compile "(gui)super-resolution processing.py"`.
+  - Follow-up fix after user logs showed `pyimageX doesn't exist` on 2nd single run:
+    - Snapshot Tk variables on UI thread in `start_processing()` and pass plain `run_options` to worker thread.
+    - Removed worker-thread reads of `BooleanVar/DoubleVar` (`.get()`) inside `process_image()`.
+    - Hardened label image assignment with retry-clear recovery in `_set_label_image(...)`.
+    - Added explicit warning logs for `set_label_image` / `render_zoomed_image` failures.
+  - Follow-up fix after logs still showed persistent `pyimageX` failures:
+    - Reworked `_after_for_run(...)` to be thread-safe via a UI queue drained on main thread (`_ui_queue`, `_drain_ui_queue`).
+    - Removed worker-thread direct Tk scheduling by routing worker callbacks through queue dispatch.
+    - Updated worker paths to avoid direct `self.after(...)` usage (`load_model`, `process_image` batch callback, `start_run_record`).
+  - Root cause fix for `pyimageX doesn't exist` on Run 2+:
+    - CTkLabel internally caches old Tk PhotoImage names; `configure(image=None)` causes GC of CTkImage but CTkLabel retains the stale Tk name. Next `configure(image=new)` triggers Tk to delete the already-gone old image → TclError.
+    - Added `_recreate_output_label()` / `_recreate_input_label()`: destroy and recreate the CTkLabel widget entirely, purging all stale internal Tk image references. All event bindings (zoom, pan, compare press/release/leave, configure) are re-applied on the new widget.
+    - `render_main_images()` clear-output and clear-input paths now use `_recreate_output_label()` / `_recreate_input_label()` instead of `configure(image=None)`.
+    - `_set_label_image()` recovery (attempt 2) now recreates the label widget instead of just clearing `image=None`.
+    - All `.lift()` calls after `_set_label_image` in `render_zoomed_image`, `show_image_ctk`, `show_image_file_ctk` now use `self.lbl_img_out` / `self.lbl_img_in` (the current ref) instead of the local `label_widget` variable which may point to the destroyed old widget.
+    - Eliminated all `configure(image=None)` calls on image labels.
+
+- 2026-02-08: Updated `AGENTS.md` patch troubleshooting with a dedicated
+  `Failed to find expected lines` section (stale hunk/context mismatch),
+  including read-before-patch and minimal-hunk workflow.
+- 2026-02-08: Major optimization pass on `(gui)super-resolution processing.py` (15 items):
+  - Thread safety: added `_state_lock` and `_model_lock` to protect shared state.
+  - Model loading mutex: disable scale ComboBox during load, re-enable in finally.
+  - Fixed batch retry bug: added 500ms delay and status text before retry.
+  - Cached GFPGANer instance (`face_enhancer`) to avoid reloading every run.
+  - GPU VRAM management: `torch.cuda.empty_cache()` after each processing run.
+  - Auto tile sizing: `auto_tile_size()` selects tile based on image size and VRAM.
+  - Scratch Repair UI switch and pre-upscale pipeline integration.
+  - Output format expansion: save dialog supports PNG/JPG/WebP/TIFF with quality params.
+  - Adaptive progress bar: creep animation during long stages, 80ms tick, stage targets rebalanced.
+  - Replaced `print` with `logging` module; added type hints to public utility functions.
+  - Centralized UI constants (window size, sidebar width, colors).
+  - Documented `suppress_stderr` usage scope.
+- 2026-02-08: Fixed GIL crash in `load_model` — moved all Tkinter calls to `self.after(0, ...)`.
+- 2026-02-08: Removed windnd/Win32 drag-and-drop (incompatible with customtkinter GIL).
+  - `on_drop_files` / `_load_dropped_file` methods retained for future use.
+- 2026-02-08: Fixed image display not filling panel — use parent frame size instead of label size.
+  - `render_zoomed_image`: fit mode (zoom<=1) uses `min(scale_w, scale_h)` with no crop.
+  - `show_image_ctk`: also reads parent frame dimensions.
+  - Reduced label pack padding from 10px to 4px.
+- 2026-02-08: Fixed progress bar appearing frozen during long upscale:
+  - `auto_increment_progress` creeps asymptotically toward 0.98 (0.5% of remaining gap per tick).
+  - `report_progress` jumps bar to `target - 0.05` when lagging.
+  - Rebalanced stage targets: upscale 10%→65%, blend 80%, texture 88%, finalize 95%.
+  - `progress_target` set to 1.0 in finally block alongside `progress_bar.set(1.0)`.
+- 2026-02-08: Removed `ratio = min(ratio, 1.0)` cap in `show_image_ctk` so small images scale up.
+- 2026-02-08: Added filename labels (`lbl_filename_in`, `lbl_filename_out`) below image panels.
+  - Updated on `load_input_image`, `_load_dropped_file`, and `process_image` completion.
+- 2026-02-08: Fixed filename/resolution overlap in GUI layout.
+  - Moved filename labels to row 1 (below section titles), image panels to row 2, resolution labels to row 3.
+  - Added explicit prefixes: `Input: <name>` and `Output: <name>`.
+- 2026-02-08: Refined image fit sizing to use panel frame dimensions directly.
+  - Added `_get_image_display_size(label_widget)` to avoid label-size feedback loops and clipping.
+- 2026-02-08: Increased progress creep visibility during long stages.
+  - Creep now uses `max(0.0015, remaining * 0.012)` toward 0.98 so the bar keeps moving.
+- 2026-02-08: Fixed output panel blank-after-complete regression.
+  - Added `prepare_display_image()` to normalize any render input to contiguous `uint8` BGR.
+  - `render_zoomed_image` now guards conversion/rendering with broad exception handling.
+  - `show_image_ctk` now normalizes image before RGB conversion.
+  - Added a forced output repaint (`after(20, show_image_ctk)`) immediately after processing completes.
+- 2026-02-08: Final output blank robustness update.
+  - Added `refresh_output_after_success()` to run all final output rendering steps on UI thread in one place.
+  - `render_main_images()` now defensively hides overlay whenever `img_output` exists and processing has ended.
+- 2026-02-08: Additional output visibility hardening for intermittent blank right panel.
+  - `hide_output_overlay()` now also calls `lower()` to avoid stale stacking above image label.
+  - Output/image labels now call `lift()` after render (`render_zoomed_image` and `show_image_ctk`).
+  - After saving output snapshot, GUI reloads the saved file (`read_image`) to enforce a stable render buffer.
+- 2026-02-08: Batch-view UX fix for blank right panel while running folders.
+  - Batch mode no longer overlays the output panel with "Processing" / "Batch processing".
+  - Batch item transition keeps previous output image visible instead of clearing `img_output` to `None`.
+  - Batch input filename label now updates per item in `start_next_batch_item()`.
+  - Added a small 120ms handoff delay between items so completed output can paint before next item starts.
+- 2026-02-08: Single-image output visibility and view-reset fixes.
+  - Added `_render_output_frame_once()` and reworked `refresh_output_after_success()` with multi-pass repaint retries.
+  - Added `render_output_from_file(path)` fallback repaint from saved output snapshot after success.
+  - `run_processing_thread()` now resets zoom/pan (`reset_view_state()`) before single-image processing.
+- 2026-02-08: Added direct file-based output rendering fallback.
+  - New `show_image_file_ctk(path, label)` renders output via PIL directly from disk file.
+  - `render_output_from_file()` now attempts file render first, then updates `img_output` for metrics.
+  - This bypasses intermittent ndarray-to-CTk conversion failures in the right output panel.
+- 2026-02-03: Keep `Batch i/N` prefix in batch status updates.
+- 2026-02-03: Ignore `outputs/batch/` run artifacts in `.gitignore`.
+- 2026-02-02: Added extra cancel checks to shorten batch cancel latency.
+- 2026-02-02: Compacted GUI sidebar spacing and improved disabled button label contrast.
+- 2026-02-02: Added batch queue count pop-up and `batch_queue.json` output for batch runs.
+- 2026-01-30: Added per-run output snapshots/logs and stability guards in `(gui)super-resolution processing.py`.
+- 2026-01-30: Added stage logging and quick open of last run folder in `(gui)super-resolution processing.py`.
+- 2026-01-30: Store run logs directly under `outputs/<timestamp>_<name>_<id>/`.
+- 2026-01-30: Log per-stage timing, metrics, and environment details in `run_log.json`.
+- 2026-01-30: Implemented `web_sr_server.py` web UI with desktop-like layout and feature parity.
+- 2026-01-30: Switched Codespaces devcontainer image to python:3.10 and removed python feature (yarn repo error fix).
+- 2026-01-30: Configured Git LFS tracking and committed LR/HR/SR/outputs assets.
+- 2026-01-26: Refined `AGENTS.md` with build/lint/test commands and agent style guidance.
+- 2026-01-25: Added scratch repair and colorization toggles/pipeline to the server GUI.
+- 2026-01-25: Added non-systemd xrdp startup steps to `.context/remote_access.md`.
+- 2026-01-25: Normalized remaining SSH port references across the repo to 30011.
+- 2026-01-25: Normalized remaining SSH port notes to 30011 in `.context/CURRENT_TASK.md`.
+- 2026-01-25: Updated SSH port references to 30011 for the new instance.
+- 2026-01-25: Renamed backup GUI to `(gui)super-resolution processing_server.py` and updated references.
+- 2026-01-25: Updated `TEXTURE_MAX_DIM` default to 1536 in the backup GUI.
+- 2026-01-25: Updated response suffix rule to use "喵~" in `AGENTS.md`.
+- 2026-01-25: Moved `docs/remote_access.md` into `.context` and added the response suffix rule.
+- 2026-01-25: Added `docs/remote_access.md` for RDP tunnel and texture pipeline notes.
+- 2026-01-25: Captured RDP tunnel and texture pipeline updates in `.context/CURRENT_TASK.md`.
+- 2026-01-25: Refined `AGENTS.md` with test placement and file IO/optional dependency guidance.
+- 2026-01-24: Refined `AGENTS.md` with updated build/test guidance and code style rules.
+- 2026-01-24: Recorded server handoff notes and dependency pins in `.context/CURRENT_TASK.md`.
+- 2026-01-24: Selected RDP (xrdp) for remote desktop workflow.
+- 2026-01-24: Noted provider storage policy and need to find persistent data disk mount.
+- 2026-01-24: Added plan to install xorgxrdp/dbus-x11 for RDP blank screen.
+- 2026-01-24: Confirmed xorgxrdp/dbus-x11 already present; xrdp restart attempted.
+- 2026-01-24: Logged SSH password rejection while setting up RDP tunnel.
+- 2026-01-24: Noted provider reset password not taking effect; advised `passwd` in-session.
+- 2026-01-24: Recorded SSH port change to 30011.
+- 2026-01-24: Logged SSH tunnel connection refused; xrdp likely not listening.
+- 2026-01-24: Installed terminal emulator (xterm) and set xfce4-terminal as default.
+- 2026-01-24: Logged RDP terminal garbled output; plan to set locale for X session.
+- 2026-01-24: Added troubleshooting note for RDP clipboard paste.
+- 2026-01-24: Planned terminalrc update for UTF-8 encoding and unsafe paste dialog.
+- 2026-01-24: Fixed backup GUI texture error handler to capture exception message.
+- 2026-01-24: Applied backup GUI NameError fix on server.
+- 2026-01-24: Verified backup GUI relaunch without NameError (only torchvision warning).
+- 2026-01-24: Added filename labels above input/output images in backup GUI.
+- 2026-01-24: Added explicit texture generation console logs in backup GUI.
+- 2026-01-24: Updated filename labels to show just the basename.
+- 2026-01-24: Noted texture log only showing start; reset steps to default for verification.
+- 2026-01-24: Added texture pipeline load/fail logs for debugging.
+- 2026-01-24: Noted diffusers missing on server; install pinned versions without reinstalling torch.
+- 2026-01-24: Logged diffusers still missing after rerun; need venv-hp install verification.
+- 2026-01-24: Identified huggingface_hub incompatibility with diffusers (cached_download missing).
+- 2026-01-24: Adjusted plan to use huggingface_hub 0.20.x for OfflineModeIsEnabled.
+- 2026-01-24: Logged missing diffusers model weights (diffusion_pytorch_model.bin) for texture pipeline.
+- 2026-01-24: Added fp16 variant handling for diffusers texture pipeline.
+- 2026-01-24: Added guard to reload model when upsampler is missing.
+- 2026-01-24: Enabled diffusers CPU offload and VAE slicing/tiling to reduce VRAM.
+- 2026-01-24: Added TEXTURE_MAX_DIM downscale for texture generation.
+- 2026-01-24: Adjusted TEXTURE_MAX_DIM patch approach after server pattern mismatch.
+- 2026-01-25: Texture generation verified with fp16 weights, CPU offload, and downscale fallback.
+- 2026-01-24: Added `.context/` project memory files for plan, architecture, changelog, and current task tracking.
+- 2026-01-24: Expanded `.context/CURRENT_TASK.md` with command-level runbook steps.
+- 2026-01-24: Added diffusers compatibility shims (torch.xpu and pytree) to backup GUI.
+- 2026-01-24: Wrapped pytree register helper to ignore unsupported kwargs on torch 2.1.
+- 2026-01-24: Clear GT image on new input load in both GUI files.
+- 2026-01-24: Added force_output_refresh to backup GUI to reduce blank output rendering.
+- 2026-01-24: Guarded GUI image refresh with TclError handling to avoid crashes on X11.
+- 2026-01-24: Added output render fallback when zoomed render fails in both GUI files.
+- 2026-01-24: Avoid clearing output image during force refresh to prevent blank frames.
+- 2026-01-24: Always reapply output image via show_image_ctk in force refresh.
