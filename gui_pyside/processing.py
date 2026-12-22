@@ -45,6 +45,16 @@ SCRATCH_INPAINT_RADIUS = _safe_int("SCRATCH_INPAINT_RADIUS", 3)
 IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".bmp")
 DEFAULT_BATCH_RETRIES = 1
 
+# --- 分块参数 ---
+
+TILE_PAD = 10
+TILE_SIZES = (1600, 1200, 800, 600, 400, 256, 192, 128)
+FEATURE_GRID_CHANNELS = 16
+# RRDBNet keeps two 64-channel float32 maps at output size (512 bytes per output pixel)
+# plus smaller ones. Architecture-based estimate, not calibrated on real hardware.
+_VRAM_BYTES_PER_OUTPUT_PIXEL = 600
+_VRAM_USABLE_FRACTION = 0.8
+
 
 # --- 异常 ---
 
@@ -132,7 +142,19 @@ def load_scratch_model(model_path: str, device: torch.device) -> Optional[nn.Mod
     else:
         state_dict = checkpoint
     model = ScratchUNet()
-    model.load_state_dict(clean_state_dict(state_dict), strict=False)
+    try:
+        # Extra keys are harmless, but a missing one would leave random weights in place.
+        result = model.load_state_dict(clean_state_dict(state_dict), strict=False)
+    except Exception as e:
+        logger.warning("Scratch model weights do not fit from %s: %s", model_path, e)
+        return None
+    missing = getattr(result, "missing_keys", None)
+    if missing:
+        logger.warning(
+            "Scratch model %s rejected: %d layers missing (first: %s)",
+            model_path, len(missing), missing[0],
+        )
+        return None
     model.to(device)
     model.eval()
     return model
@@ -376,24 +398,37 @@ def clamp_value(value: float, min_value: float, max_value: float) -> float:
 
 
 def auto_tile_size(img_h: int, img_w: int, scale: int) -> int:
-    """Return a tile size for RealESRGAN based on image size and available VRAM."""
+    """Return a tile size for RealESRGAN based on image size and available VRAM.
+
+    0 means the whole image fits in one pass.
+    """
     pixels = img_h * img_w * scale * scale
     if not torch.cuda.is_available():
         if pixels > 1024 * 1024:
             return 256
         return 0
     try:
-        free_vram_mb = torch.cuda.mem_get_info()[0] / (1024 * 1024)
+        free_bytes = torch.cuda.mem_get_info()[0]
     except Exception:
-        free_vram_mb = 2048
-    estimated_mb = pixels * 12 / (1024 * 1024)
-    if estimated_mb < free_vram_mb * 0.6:
+        free_bytes = 2048 * 1024 * 1024
+    try:
+        # Blocks cached by PyTorch look used to the driver but are free for the next image.
+        free_bytes += max(0, torch.cuda.memory_reserved() - torch.cuda.memory_allocated())
+    except Exception as e:
+        logger.debug("PyTorch cache size unavailable: %s", e)
+    max_pixels = free_bytes * _VRAM_USABLE_FRACTION / _VRAM_BYTES_PER_OUTPUT_PIXEL
+    if pixels <= max_pixels:
         return 0
-    if free_vram_mb >= 6000:
-        return 400
-    if free_vram_mb >= 3000:
-        return 256
-    return 192
+    for tile in TILE_SIZES:
+        if ((tile + 2 * TILE_PAD) * scale) ** 2 <= max_pixels:
+            return tile
+    return TILE_SIZES[-1]
+
+
+def next_smaller_tile(tile: int, img_h: int, img_w: int) -> Optional[int]:
+    """Return the next tile size to try after running out of memory, or None."""
+    current = tile if tile > 0 else max(img_h, img_w)
+    return next((size for size in TILE_SIZES if size < current), None)
 
 
 def estimate_image_metrics(bgr_img: np.ndarray) -> Dict[str, float]:
@@ -453,7 +488,7 @@ def make_comparison_images(
 
 
 def tensor_to_grid_image(
-    tensor: torch.Tensor, grid: int = 4, max_channels: int = 16,
+    tensor: torch.Tensor, grid: int = 4, max_channels: int = FEATURE_GRID_CHANNELS,
 ) -> Optional[np.ndarray]:
     """Convert a feature tensor to a grid visualization image."""
     if not torch.is_tensor(tensor):

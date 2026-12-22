@@ -3,6 +3,8 @@ import contextlib
 import json
 import os
 import sys
+import time
+import uuid
 from datetime import datetime
 from typing import Any, Dict, Optional
 
@@ -146,8 +148,24 @@ def safe_basename(path: Optional[str], fallback: str = "image") -> str:
 _SUPPORTED_SAVE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".bmp", ".tiff", ".tif", ".webp"})
 
 
+def _replace_file(src: str, dst: str, attempts: int = 5) -> None:
+    """os.replace that waits for virus scanners or viewers briefly holding the file."""
+    for attempt in range(1, attempts + 1):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == attempts:
+                raise
+            time.sleep(0.1)
+
+
 def save_image(path: str, bgr_img: np.ndarray) -> str:
-    """Encode and save a BGR image to disk."""
+    """Encode and save a BGR image to disk.
+
+    The data goes to a temporary file first, so a failed write neither leaves a
+    partial image behind nor damages an existing file.
+    """
     ext = os.path.splitext(path)[1].lower()
     if ext not in _SUPPORTED_SAVE_EXTS:
         ext = ".png"
@@ -164,7 +182,17 @@ def save_image(path: str, bgr_img: np.ndarray) -> str:
         success, buf = cv2.imencode(ext, bgr_img, params)
     if not success:
         raise RuntimeError("Failed to encode image")
-    buf.tofile(path)
+    tmp_path = os.path.join(os.path.dirname(path), f"~{uuid.uuid4().hex[:7]}")
+    # "x" refuses an existing file, so the clean-up below can only remove our own.
+    handle = open(tmp_path, "xb")
+    try:
+        with handle:
+            handle.write(buf)
+        _replace_file(tmp_path, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(tmp_path)
+        raise
     return path
 
 

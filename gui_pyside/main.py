@@ -32,7 +32,9 @@ from .utils import (
     ensure_dir, read_image, save_image, safe_basename, timestamp_str,
     write_json_file,
 )
-from .workers import ModelLoadWorker, ProcessWorker, BatchWorker
+from .workers import (
+    ModelLoadWorker, ProcessWorker, BatchWorker, loaded_esrgan_scale,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +72,6 @@ class MainWindow(QMainWindow):
         self._process_worker: Optional[ProcessWorker] = None
         self._batch_worker: Optional[BatchWorker] = None
         self._active_workers: List[Any] = []
-        self._close_hooked_ids: set[int] = set()
         self._close_pending = False
         self._close_retry_scheduled = False
 
@@ -226,9 +227,12 @@ class MainWindow(QMainWindow):
             return
         if all(id(w) != id(worker) for w in self._active_workers):
             self._active_workers.append(worker)
-        wid = id(worker)
-        if wid not in self._close_hooked_ids:
-            self._close_hooked_ids.add(wid)
+        self._track_worker_finished(worker)
+
+    def _track_worker_finished(self, worker: Any) -> None:
+        # The mark lives on the worker itself: id() values are reused after deletion.
+        if not getattr(worker, "_finish_tracked", False):
+            worker._finish_tracked = True
             worker.finished.connect(self._on_tracked_worker_finished)
 
     def _on_tracked_worker_finished(self, *_args: Any) -> None:
@@ -341,10 +345,19 @@ class MainWindow(QMainWindow):
             self.sidebar.combo_scale.setEnabled(True)
         if success:
             self.statusbar.set_status(msg)
-        elif msg == "Cancelled":
+            return
+        # The previous model stays loaded, so show the scale that is really in use.
+        loaded_scale = loaded_esrgan_scale(self.model_manager)
+        if loaded_scale is not None and loaded_scale != self.scale_factor:
+            self.scale_factor = loaded_scale
+            self.sidebar.set_scale(loaded_scale)
+        if msg == "Cancelled":
             self.statusbar.set_status("Model load cancelled")
         else:
-            self.statusbar.set_status("Model load failed")
+            status = "Model load failed"
+            if loaded_scale is not None:
+                status += f"; still using x{loaded_scale}"
+            self.statusbar.set_status(status)
             QMessageBox.critical(self, "Model Error", msg)
 
     def _on_scale_changed(self, scale: int) -> None:
@@ -353,6 +366,21 @@ class MainWindow(QMainWindow):
         self.scale_factor = scale
         self.statusbar.set_status(f"Switching to x{scale} model...")
         self._start_model_loading()
+
+    def _ensure_model_ready(self) -> bool:
+        """模型可用时返回 True；否则提示用户，并在从未加载成功时重新加载。"""
+        if self._model_worker and self._model_worker.isRunning():
+            QMessageBox.warning(self, "Model", "Model is still loading. Please wait.")
+            return False
+        if self.model_manager.upsampler is None:
+            QMessageBox.warning(
+                self, "Model",
+                f"Model x{self.scale_factor} is not loaded. It will be loaded again now; "
+                "please start again once it is ready.",
+            )
+            self._start_model_loading()
+            return False
+        return True
 
     # --- File operations ---
 
@@ -443,11 +471,12 @@ class MainWindow(QMainWindow):
         if self.img_input is None:
             QMessageBox.information(self, "Info", "Please load an input image first.")
             return
-        if (
-            (self._model_worker and self._model_worker.isRunning())
-            or self.model_manager.upsampler is None
-        ):
-            QMessageBox.warning(self, "Model", "Model is still loading. Please wait.")
+        if not self._ensure_model_ready():
+            return
+        try:
+            output_dir = self._get_output_dir()
+        except OSError as e:
+            QMessageBox.critical(self, "Error", f"Cannot use the output directory: {e}")
             return
 
         self.display.reset_view()
@@ -456,7 +485,6 @@ class MainWindow(QMainWindow):
         with self.model_manager._state_lock:
             self.model_manager.feature_maps = []
         settings = self._gather_settings()
-        output_dir = self._get_output_dir()
 
         worker = ProcessWorker(
             self.model_manager,
@@ -656,33 +684,38 @@ class MainWindow(QMainWindow):
         if self._batch_worker and self._batch_worker.isRunning():
             QMessageBox.information(self, "Info", "Batch is already running.")
             return
-        if (
-            (self._model_worker and self._model_worker.isRunning())
-            or self.model_manager.upsampler is None
-        ):
-            QMessageBox.warning(self, "Model", "Model is still loading.")
+        if not self._ensure_model_ready():
             return
 
         folder = QFileDialog.getExistingDirectory(self, "Select Batch Folder")
         if not folder or not os.path.isdir(folder):
             return
 
+        try:
+            names = os.listdir(folder)
+        except OSError as e:
+            QMessageBox.critical(self, "Error", f"Cannot read the folder: {e}")
+            return
         files = sorted([
-            os.path.join(folder, f) for f in os.listdir(folder)
+            os.path.join(folder, f) for f in names
             if f.lower().endswith(IMAGE_EXTS)
         ])
         if not files:
             QMessageBox.information(self, "Info", "No supported images found.")
             return
 
-        batch_dir = self._get_output_dir(os.path.join("batch", timestamp_str()))
-        queue_path = os.path.join(batch_dir, "batch_queue.json")
-        write_json_file(queue_path, {
-            "timestamp": timestamp_str(),
-            "folder": folder,
-            "total": len(files),
-            "files": [os.path.basename(p) for p in files],
-        })
+        try:
+            batch_dir = self._get_output_dir(os.path.join("batch", timestamp_str()))
+            queue_path = os.path.join(batch_dir, "batch_queue.json")
+            write_json_file(queue_path, {
+                "timestamp": timestamp_str(),
+                "folder": folder,
+                "total": len(files),
+                "files": [os.path.basename(p) for p in files],
+            })
+        except OSError as e:
+            QMessageBox.critical(self, "Error", f"Cannot use the output directory: {e}")
+            return
 
         QMessageBox.information(
             self, "Batch", f"Found {len(files)} images.\nQueue saved to: {queue_path}"
@@ -762,11 +795,22 @@ class MainWindow(QMainWindow):
             return
         self.statusbar.set_status(msg)
         self.display.set_toolbar_enabled(folder=self.last_run_dir is not None)
+        warnings = list(getattr(active_worker, "warnings", []))
+        warning_text = "\n".join(warnings[:10])
+        cancelled = not success and msg == "Batch cancelled"
+        title = "Batch Cancelled" if cancelled else "Batch Complete"
         if errors:
             error_text = "\n".join(errors[:10])
-            QMessageBox.warning(self, "Batch Errors", f"{len(errors)} errors:\n{error_text}")
+            text = f"{len(errors)} errors:\n{error_text}"
+            if cancelled:
+                text = f"{msg}\n\n{text}"
+            if warnings:
+                text += f"\n\n{len(warnings)} skipped steps:\n{warning_text}"
+            QMessageBox.warning(self, title if cancelled else "Batch Errors", text)
+        elif warnings:
+            QMessageBox.warning(self, title, f"{msg}\n\n{warning_text}")
         else:
-            QMessageBox.information(self, "Batch Complete", msg)
+            QMessageBox.information(self, title, msg)
 
     # --- Save / Export ---
 
@@ -808,8 +852,8 @@ class MainWindow(QMainWindow):
         )
 
         def on_save(dialog):
-            out_dir = self._get_output_dir(f"compare/{base_name}_{timestamp_str()}")
             try:
+                out_dir = self._get_output_dir(f"compare/{base_name}_{timestamp_str()}")
                 pair_path, grid_path = make_comparison_images(
                     lr_snap, sr_snap, scale_snap, base_name, out_dir,
                 )
@@ -859,8 +903,8 @@ class MainWindow(QMainWindow):
         )
 
         def on_save(dialog):
-            out_dir = self._get_output_dir(f"features/{base_name}_{timestamp_str()}")
             try:
+                out_dir = self._get_output_dir(f"features/{base_name}_{timestamp_str()}")
                 saved = save_feature_grids(
                     feature_maps, base_name, scale_snap, out_dir,
                 )
@@ -898,10 +942,15 @@ class MainWindow(QMainWindow):
                 self, "Save Result", default_name,
                 "PNG (*.png);;JPG (*.jpg);;WebP (*.webp);;TIFF (*.tiff);;BMP (*.bmp)",
             )
-            if path:
+            if not path:
+                return
+            try:
                 save_image(path, sr_snap)
-                QMessageBox.information(self, "Saved", "Image saved successfully")
-                dialog.accept()
+            except Exception as e:
+                QMessageBox.critical(self, "Error", f"Save failed: {e}")
+                return
+            QMessageBox.information(self, "Saved", "Image saved successfully")
+            dialog.accept()
 
         dlg.set_save_callback(on_save)
         dlg.exec()
@@ -1004,10 +1053,7 @@ class MainWindow(QMainWindow):
         running = [w for w in workers if w.isRunning()]
 
         for w in running:
-            wid = id(w)
-            if wid not in self._close_hooked_ids:
-                self._close_hooked_ids.add(wid)
-                w.finished.connect(self._on_tracked_worker_finished)
+            self._track_worker_finished(w)
             if hasattr(w, "requestInterruption"):
                 w.requestInterruption()
 

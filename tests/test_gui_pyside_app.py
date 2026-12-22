@@ -993,8 +993,12 @@ def _build_scoped_stubs() -> Dict[str, types.ModuleType]:
             self.scale = kwargs.get("scale", 4)
             self.model_path = kwargs.get("model_path", "")
             self.model = kwargs.get("model")
+            self.tile_pad = kwargs.get("tile_pad")
             self.tile = kwargs.get("tile", 0)
             self.tile_size = kwargs.get("tile", 0)
+
+        def tile_process(self) -> None:
+            raise AssertionError("the upstream tile loop must not be used")
 
         def enhance(self, img: np.ndarray, outscale: int = 4):
             h, w = img.shape[:2]
@@ -1159,7 +1163,13 @@ class FakeModelManager:
 
         self.face_enhancer = _FakeFaceEnhancer()
 
-    def enhance(self, img: np.ndarray, scale: int, tile: int = 0):
+    def enhance_faces(self, img: np.ndarray, background: np.ndarray) -> tuple[np.ndarray, bool]:
+        _, _, output = self.face_enhancer.enhance(
+            img, has_aligned=False, only_center_face=False, paste_back=True
+        )
+        return output, True
+
+    def enhance(self, img: np.ndarray, scale: int, tile: int = 0, **_options: Any):
         self.enhance_calls.append((img.shape, scale, tile))
         if self.upsampler is None:
             raise RuntimeError("Model not loaded")

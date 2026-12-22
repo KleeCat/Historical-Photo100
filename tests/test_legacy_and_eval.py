@@ -225,6 +225,143 @@ class TestLegacyAndEvalFixes(unittest.TestCase):
             out_vals = sorted(int(cv2.imread(p)[0, 0, 0]) for p in worker.processed_paths)
             self.assertEqual(out_vals, [150, 180])
 
+    def test_overwrite_mode_never_replaces_the_input_originals(self):
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "photos"
+            folder.mkdir()
+            original = folder / "scan.png"
+            self.assertTrue(cv2.imwrite(str(original), np.full((8, 8, 3), 25, dtype=np.uint8)))
+            cfg = self.esrgan_gui.SRConfig(
+                lr_dir=str(folder),
+                sr_dir=str(folder),
+                gt_dir="",
+                eval_dir="",
+                realesrgan_model_path="dummy.pth",
+                scale_factor=2,
+                save_overwrite=True,
+            )
+            worker = self.esrgan_gui.SuperResolutionWorker(cfg, queue.Queue(), threading.Event())
+            with patch.object(
+                worker, "_init_models", return_value=(_FakeUpsampler(200, scale=2), None)
+            ):
+                worker.run()
+
+            kept = cv2.imread(str(original))
+            self.assertEqual(kept.shape[:2], (8, 8))
+            self.assertEqual(int(kept[0, 0, 0]), 25)
+            self.assertEqual([Path(p).name for p in worker.processed_paths], ["scan_sr.png"])
+
+    def test_overwrite_mode_never_replaces_the_ground_truth_originals(self):
+        with TemporaryDirectory() as tmp:
+            lr_dir, hr_dir = Path(tmp) / "LR", Path(tmp) / "HR"
+            lr_dir.mkdir()
+            hr_dir.mkdir()
+            truth = hr_dir / "scan.png"
+            self.assertTrue(
+                cv2.imwrite(str(lr_dir / "scan.png"), np.full((8, 8, 3), 25, dtype=np.uint8))
+            )
+            self.assertTrue(cv2.imwrite(str(truth), np.full((16, 16, 3), 99, dtype=np.uint8)))
+            cfg = self.esrgan_gui.SRConfig(
+                lr_dir=str(lr_dir),
+                sr_dir=str(hr_dir),
+                gt_dir=str(hr_dir),
+                eval_dir="",
+                realesrgan_model_path="dummy.pth",
+                scale_factor=2,
+                save_overwrite=True,
+            )
+            worker = self.esrgan_gui.SuperResolutionWorker(cfg, queue.Queue(), threading.Event())
+            with patch.object(
+                worker, "_init_models", return_value=(_FakeUpsampler(200, scale=2), None)
+            ):
+                worker.run()
+
+            self.assertEqual(int(cv2.imread(str(truth))[0, 0, 0]), 99)
+            self.assertEqual([Path(p).name for p in worker.processed_paths], ["scan_sr.png"])
+            # Compared with the real ground truth, not with the result itself.
+            self.assertLess(worker.metrics[0].psnr_gt, 20)
+
+    def test_shared_gt_preview_tracks_the_actual_numbered_output(self):
+        with TemporaryDirectory() as tmp:
+            lr, hr = Path(tmp) / "LR", Path(tmp) / "HR"
+            lr.mkdir()
+            hr.mkdir()
+            image = lr / "scan.png"
+            truth = hr / "scan.png"
+            for path, value in [(image, 25), (truth, 99), (hr / "scan_sr.png", 125)]:
+                self.assertTrue(cv2.imwrite(str(path), np.full((16, 16, 3), value, np.uint8)))
+            cfg = self.esrgan_gui.SRConfig(
+                lr_dir=str(lr), gt_dir=str(hr), sr_dir=str(hr),
+                realesrgan_model_path="dummy.pth", scale_factor=2, save_overwrite=True,
+            )
+            worker = self.esrgan_gui.SuperResolutionWorker(cfg, queue.Queue(), threading.Event())
+            with patch.object(worker, "_init_models", return_value=(_FakeUpsampler(200), None)):
+                worker.run()
+            previews = {}
+            ui = types.SimpleNamespace(
+                worker=worker, image_paths=[str(image)],
+                listbox=types.SimpleNamespace(curselection=lambda: [0]),
+                var_sr_dir=types.SimpleNamespace(get=lambda: str(hr)),
+                var_gt_dir=types.SimpleNamespace(get=lambda: str(hr)),
+                lbl_lr=None, lbl_sr=None, lbl_gt=None,
+                _set_preview=lambda label, path, which: previews.update({which: Path(path)}),
+            )
+            with patch.object(self.esrgan_gui, "PIL_OK", True):
+                self.esrgan_gui.ESRGANApp._on_select_image(ui)
+            self.assertEqual(previews["gt"], truth)
+            self.assertEqual(previews["sr"], hr / "scan_sr_1.png")
+            self.assertEqual(int(cv2.imread(str(previews["sr"]))[0, 0, 0]), 200)
+
+    def test_shared_hr_folder_does_not_create_a_false_exact_gt(self):
+        with TemporaryDirectory() as tmp:
+            lr, hr = Path(tmp) / "LR", Path(tmp) / "HR"
+            lr.mkdir()
+            hr.mkdir()
+            source = lr / "0801x4.png"
+            truth = hr / "0801.png"
+            self.assertTrue(cv2.imwrite(str(source), np.full((8, 8, 3), 25, np.uint8)))
+            self.assertTrue(cv2.imwrite(str(truth), np.full((16, 16, 3), 99, np.uint8)))
+            cfg = self.esrgan_gui.SRConfig(
+                lr_dir=str(lr), gt_dir=str(hr), sr_dir=str(hr),
+                realesrgan_model_path="dummy.pth", scale_factor=2, save_overwrite=True,
+            )
+            for _ in range(2):
+                worker = self.esrgan_gui.SuperResolutionWorker(cfg, queue.Queue(), threading.Event())
+                with patch.object(worker, "_init_models", return_value=(_FakeUpsampler(200), None)):
+                    worker.run()
+                self.assertLess(worker.metrics[0].psnr_gt, 20)
+                self.assertEqual(Path(self.esrgan_gui.resolve_gt_path(str(hr), str(source))), truth)
+
+    def test_validate_refuses_identical_input_and_output_folder(self):
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "photos"
+            folder.mkdir()
+            weights = Path(tmp) / "model.pth"
+            weights.write_bytes(b"stub")
+            values = {
+                "root": tmp, "lr_dir": str(folder), "sr_dir": str(folder) + os.sep,
+                "gt_dir": "", "eval_dir": "", "model_path": str(weights), "scale": 4,
+                "tile": 0, "tile_pad": 10, "pre_pad": 0, "half": False, "face": False,
+                "gfpgan_path": "", "overwrite": True,
+            }
+
+            def _app(**changes):
+                merged = {**values, **changes}
+                return types.SimpleNamespace(**{
+                    f"var_{key}": types.SimpleNamespace(get=lambda v=val: v)
+                    for key, val in merged.items()
+                })
+
+            with patch.object(self.esrgan_gui, "ESRGAN_OK", True), patch.object(
+                self.esrgan_gui, "messagebox"
+            ) as box:
+                validate = self.esrgan_gui.ESRGANApp._validate
+                self.assertIsNone(validate(_app()))
+                box.showwarning.assert_called_once()
+                self.assertIsNotNone(validate(_app(sr_dir=str(Path(tmp) / "SR"))))
+                # Without overwriting, results get an _sr suffix, so sharing a folder is fine.
+                self.assertIsNotNone(validate(_app(overwrite=False)))
+
     def test_div2k_gt_matching_repo_files_and_priority(self):
         resolve_gt_path = self.esrgan_gui.resolve_gt_path
         repo_lr = REPO_ROOT / "LR" / "0801x4.png"

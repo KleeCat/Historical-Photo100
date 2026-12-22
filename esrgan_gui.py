@@ -88,6 +88,11 @@ def get_image_paths(directory: str) -> List[str]:
     return image_paths
 
 
+def normalized_path(path: str) -> str:
+    """Return a comparable form of a path (case, links and separators resolved)."""
+    return os.path.normcase(os.path.realpath(path))
+
+
 def resolve_sr_output_path(
     sr_dir: str,
     img_name: str,
@@ -101,8 +106,7 @@ def resolve_sr_output_path(
     `<name>_sr<ext>`, `<name>_sr_1<ext>`, `<name>_sr_2<ext>`, ... until an
     unclaimed non-existent path is found.
     """
-    def _norm(p: str) -> str:
-        return os.path.normcase(os.path.abspath(p))
+    _norm = normalized_path
 
     def _is_taken(p: str) -> bool:
         if claimed_paths is not None and _norm(p) in claimed_paths:
@@ -423,6 +427,7 @@ class SuperResolutionWorker(threading.Thread):
         self.stop_event = stop_event
         self.metrics: List[ImageMetrics] = []
         self.processed_paths: List[str] = []
+        self.output_by_input: dict[str, str] = {}
         self.auto_csv_path: Optional[str] = None
 
     def _log(self, text: str):
@@ -497,7 +502,17 @@ class SuperResolutionWorker(threading.Thread):
             upsampler, face_enhancer = self._init_models()
 
             total = len(image_paths)
-            claimed_sr_paths: set = set()
+            # Input and ground-truth files count as taken, so overwrite mode can never
+            # replace an original.
+            originals = image_paths + get_image_paths(self.cfg.gt_dir)
+            claimed_sr_paths: set = {normalized_path(p) for p in originals}
+            if self.cfg.gt_dir and normalized_path(self.cfg.gt_dir) == normalized_path(self.cfg.sr_dir):
+                # A new exact match (0801x4.png) would outrank the real GT (0801.png)
+                # both in this batch and on the next run. Always use a suffix here.
+                claimed_sr_paths.update(
+                    normalized_path(os.path.join(self.cfg.sr_dir, os.path.basename(src)))
+                    for src in image_paths
+                )
             for i, img_path in enumerate(image_paths, start=1):
                 if self.stop_event.is_set():
                     self._log("Stop requested. Exiting worker...")
@@ -549,6 +564,7 @@ class SuperResolutionWorker(threading.Thread):
                         continue
 
                     self.processed_paths.append(sr_path)
+                    self.output_by_input[normalized_path(img_path)] = sr_path
 
                     lr_up = bicubic_upscale(img, (h_out, w_out))
 
@@ -942,13 +958,19 @@ class ESRGANApp:
 
         sr_dir = self.var_sr_dir.get().strip()
         gt_dir = self.var_gt_dir.get().strip()
-        sr_path = os.path.join(sr_dir, img_name) if sr_dir else ""
-        if sr_dir and not os.path.exists(sr_path):
-            base, ext = os.path.splitext(img_name)
-            alt_sr = os.path.join(sr_dir, f"{base}_sr{ext}")
-            if os.path.exists(alt_sr):
-                sr_path = alt_sr
         gt_path = (resolve_gt_path(gt_dir, lr_path) or "") if gt_dir else ""
+        sr_path = ""
+        if sr_dir:
+            worker = getattr(self, "worker", None)
+            saved = worker.output_by_input.get(normalized_path(lr_path)) if worker else None
+            if saved and normalized_path(os.path.dirname(saved)) == normalized_path(sr_dir):
+                sr_path = saved
+            else:
+                sr_path = os.path.join(sr_dir, img_name)
+                if (not os.path.isfile(sr_path) or normalized_path(sr_path) == normalized_path(lr_path)
+                        or (gt_path and normalized_path(sr_path) == normalized_path(gt_path))):
+                    base, ext = os.path.splitext(img_name)
+                    sr_path = os.path.join(sr_dir, f"{base}_sr{ext}")
 
         self._set_preview(self.lbl_lr, lr_path, which="lr")
         self._set_preview(self.lbl_sr, sr_path if (sr_path and os.path.exists(sr_path)) else "", which="sr")
@@ -1002,6 +1024,9 @@ class ESRGANApp:
             return None
         if not cfg.sr_dir:
             messagebox.showwarning("提示", "SR输出目录无效。")
+            return None
+        if cfg.save_overwrite and normalized_path(cfg.lr_dir) == normalized_path(cfg.sr_dir):
+            messagebox.showwarning("提示", "允许覆盖同名输出时，SR输出目录不能与LR目录相同，以免覆盖原图。")
             return None
         if not cfg.realesrgan_model_path or not os.path.exists(cfg.realesrgan_model_path):
             messagebox.showwarning("提示", "RealESRGAN权重路径无效。")

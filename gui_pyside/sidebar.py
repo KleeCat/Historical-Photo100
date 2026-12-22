@@ -452,6 +452,12 @@ class SidebarWidget(QScrollArea):
         self.lbl_film_grain.setText(f"Film Grain: {film_grain:.2f}")
         self.slider_film_grain.blockSignals(False)
 
+    def set_scale(self, scale: int) -> None:
+        """从外部设置倍率显示，不触发模型加载。"""
+        self.combo_scale.blockSignals(True)
+        self.combo_scale.setCurrentText(f"x{scale}")
+        self.combo_scale.blockSignals(False)
+
     def set_output_dir_text(self, path: str) -> None:
         self.entry_output_dir.setReadOnly(False)
         self.entry_output_dir.setText(path)

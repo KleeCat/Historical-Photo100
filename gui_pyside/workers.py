@@ -38,13 +38,11 @@ def _is_int_scale(val: Any) -> bool:
     return isinstance(val, int) and not isinstance(val, bool)
 
 
-def _ensure_esrgan_scale(model_manager: ModelManager, scale: int) -> None:
-    """确保当前已加载的 ESRGAN 模型与目标倍率一致。"""
+def loaded_esrgan_scale(model_manager: ModelManager) -> Optional[int]:
+    """返回当前已加载 ESRGAN 模型的倍率；未加载或无法判断时返回 None。"""
     upsampler = getattr(model_manager, "upsampler", None)
     if upsampler is None:
-        model_manager.load_esrgan(scale)
-        return
-
+        return None
     loaded_scale = getattr(upsampler, "scale", None)
     if not _is_int_scale(loaded_scale):
         model = getattr(model_manager, "model", None)
@@ -53,8 +51,16 @@ def _ensure_esrgan_scale(model_manager: ModelManager, scale: int) -> None:
         loaded_scale = getattr(model_manager, "esrgan_scale", None)
     if not _is_int_scale(loaded_scale):
         loaded_scale = getattr(model_manager, "scale", None)
+    return loaded_scale if _is_int_scale(loaded_scale) else None
 
-    if _is_int_scale(loaded_scale) and loaded_scale != scale:
+
+def _ensure_esrgan_scale(model_manager: ModelManager, scale: int) -> None:
+    """确保当前已加载的 ESRGAN 模型与目标倍率一致。"""
+    if getattr(model_manager, "upsampler", None) is None:
+        model_manager.load_esrgan(scale)
+        return
+    loaded_scale = loaded_esrgan_scale(model_manager)
+    if loaded_scale is not None and loaded_scale != scale:
         model_manager.load_esrgan(scale)
 
 
@@ -126,8 +132,14 @@ def _run_restoration_pipeline(
     on_progress: Optional[Callable[[float, str], None]] = None,
     on_stage: Optional[Callable[[str], None]] = None,
     timing: Optional[Dict[str, float]] = None,
+    report: Optional[Dict[str, Any]] = None,
+    capture_features: bool = False,
 ) -> Tuple[np.ndarray, np.ndarray, bool]:
     """单张与批处理共享的完整修复流水线。
+
+    ``report`` 收集实际执行情况：``warnings`` 列出被跳过的步骤（"简述: 原因"），
+    ``scratch_repair_applied`` / ``face_enhance_applied`` 记录是否真正生效（未检测到人脸时为 False），
+    ``tile_size`` 为实际使用的分块大小（0 表示整图）。
 
     Returns:
         (restored_output, preprocessed_input, used_face_enhance)
@@ -135,6 +147,11 @@ def _run_restoration_pipeline(
     def _check_cancel() -> None:
         if cancel_check is not None and cancel_check():
             raise UserCancelledError("Cancelled")
+
+    report = {} if report is None else report
+    skipped: List[str] = report.setdefault("warnings", [])
+    report["scratch_repair_applied"] = False
+    report["face_enhance_applied"] = False
 
     scale = int(settings.get("scale", 4))
     face_enhance = bool(settings.get("face_enhance", False))
@@ -174,13 +191,21 @@ def _run_restoration_pipeline(
             if SCRATCH_INPAINT_RADIUS != _ORIG_SCRATCH_INPAINT_RADIUS
             else _processing.SCRATCH_INPAINT_RADIUS
         )
+        before_scratch = working_img
         working_img = scratch_fn(
-            working_img,
+            before_scratch,
             model_manager.scratch_model,
             model_manager.device,
             mask_threshold,
             inpaint_radius,
         )
+        if model_manager.scratch_model is None:
+            skipped.append(
+                "Scratch repair skipped: no usable scratch model (check SCRATCH_MODEL_PATH)"
+            )
+        else:
+            # An empty mask returns the input unchanged, without inpainting.
+            report["scratch_repair_applied"] = working_img is not before_scratch
         if timing is not None:
             timing["scratch"] = round(time.perf_counter() - stage_start, 3)
 
@@ -193,7 +218,19 @@ def _run_restoration_pipeline(
     stage_start = time.perf_counter()
     h_in, w_in = working_img.shape[:2]
     tile = auto_tile_size(h_in, w_in, scale)
-    sr_base, _ = model_manager.enhance(working_img, scale, tile)
+
+    def _on_tile(done: int, count: int) -> None:
+        if on_progress is not None:
+            on_progress(
+                0.10 + 0.55 * done / count,
+                f"Upscaling image (x{scale})... tile {done}/{count}",
+            )
+
+    sr_base, _ = model_manager.enhance(
+        working_img, scale, tile,
+        cancel_check=cancel_check, on_tile=_on_tile, capture_features=capture_features,
+    )
+    report["tile_size"] = getattr(model_manager, "last_tile_size", tile)
     if timing is not None:
         timing["upscale"] = round(time.perf_counter() - stage_start, 3)
     output = sr_base
@@ -220,16 +257,18 @@ def _run_restoration_pipeline(
             ):
                 model_manager.load_face_enhancer(scale)
             _check_cancel()
-            _, _, face_output = model_manager.face_enhancer.enhance(
-                working_img, has_aligned=False, only_center_face=False, paste_back=True,
-            )
-            if face_output is not None:
+            face_output, faces_found = model_manager.enhance_faces(working_img, sr_base)
+            if face_output is None:
+                skipped.append("Face enhancement skipped: no result returned")
+            elif faces_found:
                 output = blend_images(face_output, sr_base, face_blend)
                 used_face_enhance = True
+                report["face_enhance_applied"] = True
         except UserCancelledError:
             raise
         except Exception as e:
             logger.warning("Face enhance failed: %s", e)
+            skipped.append(f"Face enhancement skipped: {e}")
         if timing is not None:
             timing["face"] = round(time.perf_counter() - stage_start, 3)
 
@@ -278,6 +317,7 @@ def _run_restoration_pipeline(
             raise
         except Exception as e:
             logger.warning("Texture generation skipped: %s", e)
+            skipped.append(f"Texture generation skipped: {e}")
 
     # 6. Film grain (with grain_cap logic)
     _check_cancel()
@@ -375,7 +415,8 @@ class ProcessWorker(QThread):
             os.path.dirname(os.path.abspath(self.input_path or ".")),
             "outputs",
         )
-        self.run_dir = ensure_dir(os.path.join(run_root, f"{run_id}_{base_name}"))
+        # Windows drops trailing spaces and dots from folder names.
+        self.run_dir = os.path.join(run_root, f"{run_id}_{base_name}".rstrip(" ."))
         self.output_path = os.path.join(self.run_dir, f"{base_name}_x{scale}.png")
 
         self.run_meta = {
@@ -392,7 +433,9 @@ class ProcessWorker(QThread):
             "timing": {},
         }
 
+        report: Dict[str, Any] = {}
         try:
+            ensure_dir(self.run_dir)
             output, input_img, used_face_enhance = _run_restoration_pipeline(
                 self.model_manager,
                 self.img_input,
@@ -401,6 +444,8 @@ class ProcessWorker(QThread):
                 on_progress=self.progress.emit,
                 on_stage=self.stage_changed.emit,
                 timing=self.run_meta["timing"],
+                report=report,
+                capture_features=True,
             )
 
             self._check_cancel()
@@ -423,22 +468,34 @@ class ProcessWorker(QThread):
                 except Exception as e:
                     logger.warning("Metrics calculation in worker failed: %s", e)
 
-            # Save input snapshot
+            # The result is safe on disk: problems from here on are only warnings.
+            warnings: List[str] = report["warnings"]
             input_snap_path = os.path.join(self.run_dir, f"{base_name}_input.png")
-            save_image(input_snap_path, input_img)
+            try:
+                save_image(input_snap_path, input_img)
+            except Exception as e:
+                logger.warning("Input snapshot not saved: %s", e)
+                warnings.append(f"Input snapshot not saved: {e}")
 
             self.elapsed = time.perf_counter() - start_time
             self.run_meta["elapsed_sec"] = round(self.elapsed, 3)
             self.run_meta["timing"]["total"] = round(self.elapsed, 3)
 
             # Write run log
-            write_json_file(
-                os.path.join(self.run_dir, "run_log.json"), self.run_meta
-            )
+            self.run_meta.update(report)
+            try:
+                write_json_file(
+                    os.path.join(self.run_dir, "run_log.json"), self.run_meta
+                )
+            except Exception as e:
+                logger.warning("Run log not saved: %s", e)
+                warnings.append(f"Run log not saved: {e}")
 
             status = f"Done (x{scale})"
             if face_enhance and not used_face_enhance:
                 status = f"Done (x{scale} Standard Mode)"
+            if warnings:
+                status += " - " + "; ".join(w.split(":", 1)[0] for w in warnings)
             self.progress.emit(1.0, status)
             self.finished.emit(True, status)
 
@@ -473,12 +530,22 @@ class BatchWorker(QThread):
         self.output_dir = output_dir
         self.retry_limit = retry_limit
         self.errors: List[str] = []
+        self.warnings: List[str] = []
         self.output_paths: List[str] = []
 
     def _is_cancelled(self) -> bool:
         return self.isInterruptionRequested()
 
     def run(self) -> None:
+        try:
+            success, message, errors = self._run_batch()
+        except Exception as e:
+            logger.error("Batch failed: %s", e)
+            self.errors = [*self.errors, str(e)]
+            success, message, errors = False, "Batch failed", self.errors
+        self.finished.emit(success, message, errors)
+
+    def _run_batch(self) -> Tuple[bool, str, List[str]]:
         total = len(self.file_list)
         scale = int(self.settings.get("scale", 4))
         errors: List[str] = []
@@ -491,6 +558,7 @@ class BatchWorker(QThread):
             os.path.abspath(p).casefold() for p in allocated_paths
         }
         saved_paths: List[str] = []
+        items_with_warnings = 0
         cancelled = False
 
         if total > 0 and not self._is_cancelled():
@@ -499,10 +567,7 @@ class BatchWorker(QThread):
             except Exception as e:
                 logger.error("Batch ESRGAN model load failed: %s", e)
                 self.errors = [f"Model load x{scale}: {e}"]
-                self.finished.emit(
-                    False, f"Batch done with {len(self.errors)} errors", self.errors
-                )
-                return
+                return False, f"Batch done with {len(self.errors)} errors", self.errors
 
         for idx, (filepath, planned_out_path) in enumerate(
             zip(self.file_list, allocated_paths)
@@ -517,21 +582,27 @@ class BatchWorker(QThread):
 
             retries = 0
             success = False
+            sr_output: Optional[np.ndarray] = None
+            report: Dict[str, Any] = {}
             while retries <= self.retry_limit and not success:
                 if self._is_cancelled():
                     cancelled = True
                     break
                 try:
-                    img = read_image(filepath)
-                    if img is None:
-                        raise RuntimeError(f"Failed to read: {basename}")
+                    # A retry after a failed save reuses the finished result.
+                    if sr_output is None:
+                        img = read_image(filepath)
+                        if img is None:
+                            raise RuntimeError(f"Failed to read: {basename}")
 
-                    sr_output, _, _ = _run_restoration_pipeline(
-                        self.model_manager,
-                        img,
-                        self.settings,
-                        cancel_check=self._is_cancelled,
-                    )
+                        report = {}
+                        sr_output, _, _ = _run_restoration_pipeline(
+                            self.model_manager,
+                            img,
+                            self.settings,
+                            cancel_check=self._is_cancelled,
+                            report=report,
+                        )
 
                     if self._is_cancelled():
                         cancelled = True
@@ -560,13 +631,18 @@ class BatchWorker(QThread):
                 cancelled = True
                 break
 
+            if success and report["warnings"]:
+                items_with_warnings += 1
+                self.warnings.extend(f"{basename}: {w}" for w in report["warnings"])
             self.item_done.emit(idx, total)
 
         self.output_paths = saved_paths
         self.errors = errors
         if cancelled or self._is_cancelled():
-            self.finished.emit(False, "Batch cancelled", errors)
-        elif errors:
-            self.finished.emit(False, f"Batch done with {len(errors)} errors", errors)
-        else:
-            self.finished.emit(True, f"Batch complete: {total} images", errors)
+            return False, "Batch cancelled", errors
+        if errors:
+            return False, f"Batch done with {len(errors)} errors", errors
+        message = f"Batch complete: {total} images"
+        if items_with_warnings:
+            message += f", {items_with_warnings} with skipped steps"
+        return True, message, errors

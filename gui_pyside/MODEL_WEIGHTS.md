@@ -31,4 +31,4 @@
 ## 划痕修复模型
 
 - 由 `processing.py` → `load_scratch_model(model_path, device)` 加载
-- 路径由外部传入，无固定默认值
+- 路径由环境变量 `SCRATCH_MODEL_PATH` 指定，无默认值；未设置或权重缺层时会跳过划痕修复并给出提示
